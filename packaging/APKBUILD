@@ -1,5 +1,5 @@
-# Contributor: Bolt J Woofson <bolt@boop.no>
-# Maintainer: Bolt J Woofson <bolt@boop.no>
+# Contributor: Bolt J Woofson <labs@boop.no>
+# Maintainer: Bolt J Woofson <labs@boop.no>
 pkgname=brum
 pkgver=1.25.1
 pkgrel=0

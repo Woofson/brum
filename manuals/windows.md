@@ -250,4 +250,4 @@ Build outputs are placed in `dist\windows\`:
 ---
 
 ## License
-MIT License — Copyright (c) 2026 Bolt J Woofson <bolt@boop.no>
+MIT License — Copyright (c) 2026 Bolt J Woofson <labs@boop.no>

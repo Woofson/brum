@@ -66,7 +66,7 @@ Version: ${VERSION}-1
 Section: utils
 Priority: optional
 Architecture: amd64
-Maintainer: Bolt J Woofson <bolt@boop.no>
+Maintainer: Bolt J Woofson <labs@boop.no>
 Depends: ca-certificates, tar, bzip2, 7zip | p7zip-full
 Description: Multi-Pane Web Environment (File Commander/Manager)
  Blending the orthodox speed of Total Commander / Midnight Commander
@@ -128,7 +128,7 @@ pkgver = ${VERSION}-r0
 pkgdesc = Multi-Pane Web Environment (File Commander/Manager) - By Woofson
 url = https://github.com/Woofson/brum
 builddate = ${BUILD_DATE}
-packager = Bolt J Woofson <bolt@boop.no>
+packager = Bolt J Woofson <labs@boop.no>
 size = ${INSTALLED_SIZE}
 arch = ${ARCH}
 origin = brum

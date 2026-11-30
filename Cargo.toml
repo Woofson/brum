@@ -2,7 +2,7 @@
 name = "brum"
 version = "1.25.1"
 edition = "2021"
-authors = ["Bolt J Woofson <bolt@boop.no>"]
+authors = ["Bolt J Woofson <labs@boop.no>"]
 description = "Multi-Pane Web Environment (File Commander/Manager) - By Woofson"
 license = "MIT"
 repository = "https://github.com/Woofson/brum"
@@ -136,8 +136,8 @@ default = []
 pam = []
 
 [package.metadata.deb]
-maintainer = "Bolt J Woofson <bolt@boop.no>"
-copyright = "2026, Bolt J Woofson <bolt@boop.no>"
+maintainer = "Bolt J Woofson <labs@boop.no>"
+copyright = "2026, Bolt J Woofson <labs@boop.no>"
 license-file = ["LICENSE", "4"]
 extended-description = """\
 Multi-Tab Web Commander blending the orthodox speed of Total Commander / \

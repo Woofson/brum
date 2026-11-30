@@ -1,5 +1,5 @@
 # Brum Windows Native Build & Packaging Script
-# Author: Bolt J Woofson <bolt@boop.no>
+# Author: Bolt J Woofson <labs@boop.no>
 # Usage: powershell -ExecutionPolicy Bypass -File packaging\windows\build-windows.ps1 [-Release]
 
 param(

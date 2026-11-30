@@ -2,7 +2,7 @@
 
 > **Document Version**: `3.6.1`  
 > **Target Release**: `Brum v1.25.1`  
-> **Maintainer**: Bolt J. Woofson <bolt@boop.no>  
+> **Maintainer**: Bolt J. Woofson <labs@boop.no>  
 > **Repository**: [Woofson/brum](https://github.com/Woofson/brum)
 
 ---

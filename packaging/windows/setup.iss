@@ -1,6 +1,6 @@
 ; ==============================================================================
 ; 🐕 Brum - Windows Native Setup Installer (Inno Setup Script)
-; Author: Bolt J Woofson <bolt@boop.no>
+; Author: Bolt J Woofson <labs@boop.no>
 ; Repository: https://github.com/Woofson/brum
 ; ==============================================================================
 
