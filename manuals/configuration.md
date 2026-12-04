@@ -551,7 +551,7 @@ Turn it on in **Admin Control Panel → Server Settings → HTTPS**, then restar
 |---|---|
 | **Off (plain http)** | The default. |
 | **On, with Brum's own certificate** | Brum makes a certificate for this machine and keeps it next to its database (`brum-https-cert.pem`, `brum-https-key.pem`). It works at once, but each browser warns the first time, because nobody vouches for it yet. Compare the fingerprint, continue, or trust it once on the device (see below). |
-| **On, with my certificate files** | Your own certificate and its private key, as PEM files: from Let's Encrypt (certbot, acme.sh), `tailscale cert`, or your own certificate authority. Browsers do not warn. |
+| **On, with my certificate files** | Your own certificate and its private key, as PEM files: from Let's Encrypt (certbot, acme.sh), `tailscale cert`, or your own certificate authority. Browsers do not warn. See [A free certificate browsers trust](#a-free-certificate-browsers-trust-lets-encrypt). |
 
 **Trying it out safely**: after the restart, open Brum at its https address and press **Keep it** within two minutes. If nobody does, for example because the browser cannot reach Brum any more, Brum goes back to how it was and restarts, as with a new address or port.
 
@@ -592,6 +592,43 @@ Download it on the device from **Server Settings → HTTPS → Download the cert
 * **iPhone and iPad**: open the downloaded file and allow the profile, then **Settings → General → VPN & Device Management** → install it. Then **Settings → General → About → Certificate Trust Settings** and switch it on.
 
 Trusting it vouches only for this one certificate. After **Make a new certificate**, trust the new one the same way.
+
+### A free certificate browsers trust (Let's Encrypt)
+
+Brum does not fetch certificates from Let's Encrypt itself; tools made for that do it well, and Brum picks up their files. A certificate from Let's Encrypt is trusted by every browser and phone, and by other Fleet machines, with no warnings and nothing to install on devices. It lasts 90 days; the tools below renew it by themselves, and Brum notices the new files within a minute, without a restart.
+
+What you need: a name for the machine that ends in a real domain (such as `files.example.com`, or the `….ts.net` name Tailscale gives you). Addresses like `192.168.1.20` or `nas.local` cannot get one. Nothing has to be opened to the internet with the ways below. Note that names in these certificates are published in public certificate logs, so pick a name that gives nothing away.
+
+**With Tailscale** (the simplest, if you use it): turn on **HTTPS certificates** in the Tailscale admin console (DNS page), then on the machine:
+
+```bash
+sudo mkdir -p /etc/brum/tls
+sudo tailscale cert --cert-file /etc/brum/tls/fullchain.pem --key-file /etc/brum/tls/privkey.pem nas.your-tailnet.ts.net
+```
+
+Run the same command again once a month, for example from a monthly cron job (`sudo crontab -e`), so the certificate never expires. It works only at the `….ts.net` name, through Tailscale.
+
+**With your own domain** (works with NetBird, a VPN, or just your home network): the tools prove you own the domain through your domain provider (the "DNS challenge"), so the machine does not need to be reachable from the internet.
+
+1. At your domain provider, or in your router's own name settings, point a name such as `files.example.com` at the machine's address on your network (for example `192.168.1.20`). Some routers refuse names that point to home addresses; allow the name in the router's settings if it does not work (often called DNS rebind protection).
+2. Get the certificate with a tool that talks to your provider. With [acme.sh](https://github.com/acmesh-official/acme.sh), which knows most providers (Cloudflare shown here; set the provider's API token first as its instructions say):
+
+   ```bash
+   acme.sh --issue --dns dns_cf -d files.example.com
+   sudo mkdir -p /etc/brum/tls
+   acme.sh --install-cert -d files.example.com \
+     --fullchain-file /etc/brum/tls/fullchain.pem \
+     --key-file /etc/brum/tls/privkey.pem
+   ```
+
+   acme.sh renews by itself and copies the new files to the same place each time. [certbot](https://certbot.eff.org) with a DNS plugin works too (`sudo certbot certonly --dns-cloudflare --dns-cloudflare-credentials /root/cloudflare.ini -d files.example.com`); its files are in `/etc/letsencrypt/live/files.example.com/`. On Windows, [win-acme](https://www.win-acme.com) can save the certificate as PEM files.
+3. In Brum: **Admin Control Panel → Server Settings → HTTPS → On, with my certificate files**, with `fullchain.pem` as the certificate and `privkey.pem` as the key. Restart, open `https://files.example.com:3140` and press **Keep it**.
+
+**Who may read the key**: Brum's account must be able to read the key file, and nobody else should. The Linux service runs as root, so `chmod 600` on the key is enough. In Docker, put the files in a folder you mount into the container and give its paths in `BRUM_TLS_CERT` and `BRUM_TLS_KEY`; for certbot, mount the whole `/etc/letsencrypt` folder read-only, because the files in `live/` point into `archive/`.
+
+**Fleet**: certificates from Let's Encrypt are trusted by the other machines straight away; use the name (`https://files.example.com:3140`) as the machine's address.
+
+**Already have a reverse proxy** (Caddy, Nginx Proxy Manager, Traefik)? It fetches and renews the certificate for you; leave Brum's own HTTPS off and see [Reverse Proxy](reverse-proxy.md).
 ---
 
 ## Fleet Federation, Defaults & User Overrides
