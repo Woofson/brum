@@ -206,6 +206,7 @@ pub fn extract_fleet_claims(
             sid: None,
             origin: None,
             pwc: false,
+            iat: 0,
         });
     }
 

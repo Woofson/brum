@@ -13,6 +13,7 @@ use tracing::info;
 
 pub mod pam;
 pub mod oidc;
+pub mod session;
 pub mod windows;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -172,6 +173,10 @@ pub struct Claims {
     /// including other Fleet machines, refuses everything except choosing the password.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pwc: bool,
+    /// When this login was made (unix seconds); 0 for logins made before this was recorded.
+    /// The admin's login lifetime counts from here, so a shorter lifetime also ends older logins.
+    #[serde(default)]
+    pub iat: i64,
 }
 
 fn default_allowed_roots_claims() -> Option<String> {
@@ -297,7 +302,8 @@ pub struct AuthManager {
     user_scope_cache: Arc<Mutex<HashMap<String, (Option<String>, Option<String>)>>>,
     db_path: String,
     jwt_secret: String,
-    session_hours: u64,
+    /// Sign-in and locking rules and the live state of this machine's logins (#206)
+    sessions: session::Tracker,
     auth_mode: String,
     #[allow(dead_code)]
     pam_service: String,
@@ -421,6 +427,15 @@ impl AuthManager {
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS revoked_sessions (
+                sid TEXT PRIMARY KEY,
+                expires_at INTEGER NOT NULL
+            )",
+            [],
+        )?;
+
+        // Locked logins (#206): kept so a restart does not unlock them
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS locked_sessions (
                 sid TEXT PRIMARY KEY,
                 expires_at INTEGER NOT NULL
             )",
@@ -658,6 +673,16 @@ impl AuthManager {
         };
 
         let machine_id = Self::load_machine_id(&conn)?;
+        let rules = session::SessionRules {
+            login_hours: session_hours.clamp(1, session::MAX_LOGIN_HOURS),
+            ..Self::read_session_rules(&conn)
+        };
+        conn.execute("DELETE FROM locked_sessions WHERE expires_at < ?1", params![Utc::now().timestamp()])?;
+        let locked: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT sid FROM locked_sessions")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.filter_map(Result::ok).collect()
+        };
         let auth = Self {
             db: Arc::new(Mutex::new(conn)),
             read_pool: Arc::new(Mutex::new(Vec::new())),
@@ -665,7 +690,7 @@ impl AuthManager {
             user_scope_cache: Arc::new(Mutex::new(HashMap::new())),
             db_path: db_path.to_string(),
             jwt_secret: effective_jwt_secret,
-            session_hours,
+            sessions: session::Tracker::new(rules, locked),
             auth_mode: auth_mode.to_string(),
             pam_service: pam_service.to_string(),
             cached_pam_service: Arc::new(std::sync::RwLock::new(None)),
@@ -898,7 +923,9 @@ impl AuthManager {
     /// Ends one login, e.g. on logout. The record is dropped once the login would have expired anyway.
     pub fn revoke_session(&self, claims: &Claims) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let Some(ref sid) = claims.sid else { return Ok(()) };
+        self.sessions.forget(sid);
         let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute("DELETE FROM locked_sessions WHERE sid = ?1", params![sid])?;
         conn.execute("DELETE FROM revoked_sessions WHERE expires_at < ?1", params![Utc::now().timestamp()])?;
         conn.execute(
             "INSERT OR IGNORE INTO revoked_sessions (sid, expires_at) VALUES (?1, ?2)",
@@ -1550,7 +1577,7 @@ impl AuthManager {
 
     pub fn generate_token(&self, user: &User) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         let expiration = Utc::now()
-            .checked_add_signed(Duration::hours(self.session_hours as i64))
+            .checked_add_signed(Duration::hours(self.sessions.login_hours() as i64))
             .expect("valid timestamp")
             .timestamp();
 
@@ -1573,6 +1600,7 @@ impl AuthManager {
             sid: Some(sid),
             origin: Some(self.machine_id.clone()),
             pwc: self.must_change_password(&user.username),
+            iat: Utc::now().timestamp(),
         };
 
         let token = encode(
@@ -1588,7 +1616,7 @@ impl AuthManager {
         let mut claims = claims.clone();
         if claims.exp <= Utc::now().timestamp() {
             claims.exp = Utc::now()
-                .checked_add_signed(Duration::hours(self.session_hours as i64))
+                .checked_add_signed(Duration::hours(self.sessions.login_hours() as i64))
                 .expect("valid timestamp")
                 .timestamp();
         }
@@ -1637,6 +1665,7 @@ impl AuthManager {
             sid: None,
             origin: None,
             pwc: false,
+            iat: 0,
         };
 
         let raw_token = encode(
@@ -2238,19 +2267,121 @@ impl AuthManager {
     }
 
     // Security Settings
-    pub fn get_security_settings(&self) -> Result<SecuritySettings, Box<dyn std::error::Error + Send + Sync>> {
-        let conn = self.get_read_conn()?;
-        let auto_lock_enabled = conn.query_row("SELECT value FROM security_settings WHERE key = 'auto_lock_enabled'", [], |r| r.get::<_, String>(0)).unwrap_or_else(|_| "true".to_string()) == "true";
-        let auto_lock_minutes = conn.query_row("SELECT value FROM security_settings WHERE key = 'auto_lock_minutes'", [], |r| r.get::<_, String>(0)).unwrap_or_else(|_| "15".to_string()).parse::<u32>().unwrap_or(15);
-        let session_timeout_hours = conn.query_row("SELECT value FROM security_settings WHERE key = 'session_timeout_hours'", [], |r| r.get::<_, String>(0)).unwrap_or_else(|_| "8".to_string()).parse::<u32>().unwrap_or(8);
-        let lock_prevented_by_tasks = conn.query_row("SELECT value FROM security_settings WHERE key = 'lock_prevented_by_tasks'", [], |r| r.get::<_, String>(0)).unwrap_or_else(|_| "true".to_string()) == "true";
+    /// The admin's sign-in and locking rules as they apply right now (#206)
+    pub fn session_rules(&self) -> session::SessionRules {
+        self.sessions.rules()
+    }
 
-        Ok(SecuritySettings {
-            auto_lock_enabled,
-            auto_lock_minutes,
-            session_timeout_hours,
-            lock_prevented_by_tasks,
-        })
+    /// The login lifetime in hours, for the login cookie
+    pub fn login_hours(&self) -> u64 {
+        self.sessions.login_hours()
+    }
+
+    fn read_session_rules(conn: &Connection) -> session::SessionRules {
+        let d = session::SessionRules::default();
+        let get = |key: &str| conn.query_row("SELECT value FROM security_settings WHERE key = ?1", params![key], |r| r.get::<_, String>(0)).ok();
+        session::SessionRules {
+            login_hours: d.login_hours,
+            auto_lock_enabled: get("auto_lock_enabled").map(|v| v == "true").unwrap_or(d.auto_lock_enabled),
+            lock_minutes: get("auto_lock_minutes").and_then(|v| v.parse().ok()).unwrap_or(d.lock_minutes),
+            idle_signout_hours: get("session_timeout_hours").and_then(|v| v.parse().ok()).unwrap_or(d.idle_signout_hours),
+            lock_waits_for_copies: get("lock_prevented_by_tasks").map(|v| v == "true").unwrap_or(d.lock_waits_for_copies),
+        }
+    }
+
+    /// Saves the locking rules and puts all of them (also the lifetime) in force at once.
+    /// The lifetime itself is saved by the caller, as the `server.session_duration_hours` setting.
+    pub fn set_session_rules(&self, rules: &session::SessionRules) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        rules.validate()?;
+        {
+            let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+            for (key, value) in [
+                ("auto_lock_enabled", rules.auto_lock_enabled.to_string()),
+                ("auto_lock_minutes", rules.lock_minutes.to_string()),
+                ("session_timeout_hours", rules.idle_signout_hours.to_string()),
+                ("lock_prevented_by_tasks", rules.lock_waits_for_copies.to_string()),
+            ] {
+                conn.execute("INSERT OR REPLACE INTO security_settings (key, value) VALUES (?1, ?2)", params![key, value])?;
+            }
+        }
+        self.sessions.set_rules(rules.clone());
+        Ok(())
+    }
+
+    /// Puts a new login lifetime in force (saved elsewhere)
+    pub fn set_login_hours(&self, hours: u64) {
+        let rules = session::SessionRules { login_hours: hours.clamp(1, session::MAX_LOGIN_HOURS), ..self.sessions.rules() };
+        self.sessions.set_rules(rules);
+    }
+
+    /// The login id the session rules apply to: a login (not an API token) made by this machine.
+    /// Logins from other Fleet machines follow the rules of the machine that made them.
+    fn rules_sid<'a>(&self, claims: &'a Claims) -> Option<&'a str> {
+        if claims.token_id.is_some() || claims.origin.as_deref().is_some_and(|o| o != self.machine_id) {
+            return None;
+        }
+        claims.sid.as_deref()
+    }
+
+    /// Applies the sign-in and locking rules to a verified login. `copies_running` tells whether
+    /// the user has copies or moves running (asked only when it matters).
+    pub fn check_session(&self, claims: &Claims, copies_running: impl FnOnce() -> bool) -> session::SessionStatus {
+        let Some(sid) = self.rules_sid(claims) else { return session::SessionStatus::Active };
+        let (status, change) = self.sessions.check(sid, claims.iat, Utc::now().timestamp(), copies_running);
+        match change {
+            session::Change::Locked => {
+                tracing::info!(user = %claims.sub, "Login locked after a while without use");
+                self.save_lock(sid, claims.exp);
+            }
+            session::Change::SignedOut => {
+                tracing::info!(user = %claims.sub, "Signed out after a while without use");
+                if let Err(e) = self.revoke_session(claims) {
+                    tracing::warn!("Could not end an idle login: {}", e);
+                }
+            }
+            session::Change::None => {}
+        }
+        status
+    }
+
+    fn save_lock(&self, sid: &str, expires_at: i64) {
+        let res = self.db.lock().map_err(|_| "DB lock poisoned".to_string()).and_then(|conn| {
+            conn.execute("INSERT OR REPLACE INTO locked_sessions (sid, expires_at) VALUES (?1, ?2)", params![sid, expires_at])
+                .map_err(|e| e.to_string())
+        });
+        if let Err(e) = res {
+            tracing::warn!("Could not save a locked login: {}", e);
+        }
+    }
+
+    /// Locks this login (the lock screen). Only unlocking or signing out works until then.
+    pub fn lock_session(&self, claims: &Claims) {
+        if let Some(sid) = self.rules_sid(claims) {
+            if self.sessions.lock(sid) {
+                self.save_lock(sid, claims.exp);
+            }
+        }
+    }
+
+    /// Unlocks this login after its password was checked
+    pub fn unlock_session(&self, claims: &Claims) {
+        if let Some(sid) = self.rules_sid(claims) {
+            self.sessions.unlock(sid);
+            if let Ok(conn) = self.db.lock() {
+                let _ = conn.execute("DELETE FROM locked_sessions WHERE sid = ?1", params![sid]);
+            }
+        }
+    }
+
+    pub fn is_session_locked(&self, claims: &Claims) -> bool {
+        self.rules_sid(claims).is_some_and(|sid| self.sessions.is_locked(sid))
+    }
+
+    /// The user did something in the page: the idle time starts again (not while locked)
+    pub fn touch_session(&self, claims: &Claims) {
+        if let Some(sid) = self.rules_sid(claims) {
+            self.sessions.touch(sid);
+        }
     }
 
     /// A server-wide setting the admin changed in the web page
@@ -2291,15 +2422,6 @@ impl AuthManager {
             };
         }
         tx.commit()?;
-        Ok(())
-    }
-
-    pub fn update_security_settings(&self, settings: &SecuritySettings) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
-        conn.execute("INSERT OR REPLACE INTO security_settings (key, value) VALUES ('auto_lock_enabled', ?1)", params![settings.auto_lock_enabled.to_string()])?;
-        conn.execute("INSERT OR REPLACE INTO security_settings (key, value) VALUES ('auto_lock_minutes', ?1)", params![settings.auto_lock_minutes.to_string()])?;
-        conn.execute("INSERT OR REPLACE INTO security_settings (key, value) VALUES ('session_timeout_hours', ?1)", params![settings.session_timeout_hours.to_string()])?;
-        conn.execute("INSERT OR REPLACE INTO security_settings (key, value) VALUES ('lock_prevented_by_tasks', ?1)", params![settings.lock_prevented_by_tasks.to_string()])?;
         Ok(())
     }
 
@@ -3383,13 +3505,6 @@ pub struct UserBookmark {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SecuritySettings {
-    pub auto_lock_enabled: bool,
-    pub auto_lock_minutes: u32,
-    pub session_timeout_hours: u32,
-    pub lock_prevented_by_tasks: bool,
-}
 
 pub fn get_linux_user_info(username: &str) -> (String, String) {
     let mut home_dir = dirs::home_dir()
@@ -3550,7 +3665,7 @@ mod tests {
         let login = |user: &str, role: &str| {
             let claims = Claims {
                 sub: user.into(), role: role.into(), home_dir: "/elsewhere".into(), is_pam: true,
-                allowed_roots: Some("[\"/elsewhere\"]".into()), token_id: None, exp: Utc::now().timestamp() + 3600,
+                allowed_roots: Some("[\"/elsewhere\"]".into()), token_id: None, exp: Utc::now().timestamp() + 3600, iat: 0,
                 shell: None, session_gen: 0, sid: Some("s1".into()), origin: Some(main.machine_id.clone()), pwc: false,
             };
             main.mint_token_for_claims(&claims).unwrap()
@@ -3966,6 +4081,43 @@ mod tests {
         assert_eq!(fetched.bio, Some("Lead engineer on CommanderDog project.".to_string()));
         assert_eq!(fetched.email, Some("admin@arf.ac".to_string()));
         assert_eq!(fetched.avatar_url, Some("https://assets.arf.ac/avatars/bolt.webp".to_string()));
+    }
+
+    #[test]
+    fn locks_and_rules_survive_a_restart() {
+        let tmp = tempdir().unwrap();
+        let db = tmp.path().join("locks.db").to_string_lossy().to_string();
+        let open = || AuthManager::new(&db, "secret-key-123456789012345678901234", 48, "builtin", "login", "admin", "admin").unwrap();
+        let (locked_token, free_token) = {
+            let auth = open();
+            let user = auth.create_user("alice", "password123", "user", "/home/alice", None).unwrap();
+            let locked = auth.generate_token(&user).unwrap();
+            let free = auth.generate_token(&user).unwrap();
+            let claims = auth.verify_token(&locked).unwrap();
+            assert!(claims.iat > 0, "logins record when they were made");
+            assert_eq!(claims.exp - claims.iat, 48 * 3600);
+            auth.lock_session(&claims);
+            assert!(auth.is_session_locked(&claims));
+            let rules = session::SessionRules { lock_minutes: 30, idle_signout_hours: 0, ..auth.session_rules() };
+            auth.set_session_rules(&rules).unwrap();
+            (locked, free)
+        };
+        let auth = open();
+        let locked = auth.verify_token(&locked_token).unwrap();
+        let free = auth.verify_token(&free_token).unwrap();
+        assert!(auth.is_session_locked(&locked), "a restart does not unlock");
+        assert!(!auth.is_session_locked(&free));
+        assert_eq!(auth.check_session(&locked, || false), session::SessionStatus::Locked);
+        let rules = auth.session_rules();
+        assert_eq!((rules.lock_minutes, rules.idle_signout_hours, rules.login_hours), (30, 0, 48));
+        // Signing out drops the lock record too
+        auth.revoke_session(&locked).unwrap();
+        assert!(!auth.is_session_locked(&locked));
+        // Logins from another Fleet machine follow that machine's rules
+        let mut foreign = free.clone();
+        foreign.origin = Some("another-machine".into());
+        auth.lock_session(&foreign);
+        assert!(!auth.is_session_locked(&foreign));
     }
 
     #[test]

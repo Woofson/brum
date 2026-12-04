@@ -129,7 +129,7 @@ pub async fn handle_oidc_callback(
     match state.oidc.exchange_code_and_login(&code, &state_param).await {
         Ok((token, user)) => {
             tracing::info!(username = %user.username, role = %user.role, "SSO login successful");
-            let max_age_secs = state.config.server.session_duration_hours * 3600;
+            let max_age_secs = state.auth.login_hours() * 3600;
             let secure = is_request_secure_peer(&headers, peer_addr, &state.config.server.trusted_proxies);
             let mut response = axum::response::Redirect::temporary("/?sso_success=1").into_response();
             session_cookie::attach_login_cookie(response.headers_mut(), &headers, &token, max_age_secs, secure);
@@ -219,7 +219,7 @@ pub async fn handle_login(
     }
 
     let make_login_response = |token: String, user: User| -> axum::response::Response {
-        let max_age_secs = state.config.server.session_duration_hours * 3600;
+        let max_age_secs = state.auth.login_hours() * 3600;
         let secure = is_request_secure_peer(&headers, peer_addr, &state.config.server.trusted_proxies);
         let body_token = if session_cookie::wants_cookie_only(&headers) { String::new() } else { token.clone() };
         let must_change_password = state.config.server.enable_auth && !state.config.server.standalone && state.auth.must_change_password(&user.username);
@@ -353,10 +353,17 @@ pub async fn handle_get_me(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let login_on = state.config.server.enable_auth && !state.config.server.standalone;
-    let Json(user) = handle_get_me_user(State(state.clone()), headers).await?;
+    let Json(user) = handle_get_me_user(State(state.clone()), headers.clone()).await?;
     let mut body = serde_json::to_value(&user).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if login_on && state.auth.must_change_password(&user.username) {
         body["must_change_password"] = serde_json::Value::Bool(true);
+    }
+    if login_on {
+        // #206: whether this login is locked, and the rules the page shows and follows
+        if let Ok(claims) = crate::server::middleware::extract_claims_or_local(&state, &headers) {
+            body["locked"] = serde_json::Value::Bool(state.auth.is_session_locked(&claims));
+        }
+        body["session_rules"] = serde_json::to_value(state.auth.session_rules()).unwrap_or_default();
     }
     Ok(Json(body))
 }
@@ -871,6 +878,18 @@ pub async fn handle_unlock_session(
     let auth_header = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
     let mut username = payload.username.clone();
 
+    // A login that still works (#206): unlocking it keeps it, so the lifetime still counts from
+    // the sign-in. An ended login is replaced by a new one, which is a sign-in like any other.
+    let live_login = auth_header
+        .and_then(|h| h.strip_prefix("Bearer ").or_else(|| Some(h)))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != "undefined" && s != "null")
+        .into_iter()
+        .chain(session_cookie::tokens_from_cookies(&headers))
+        .find_map(|t| state.auth.verify_token(&t).ok().map(|c| (c, t)))
+        .filter(|(c, _)| c.token_id.is_none())
+        .filter(|(c, _)| !matches!(state.auth.check_session(c, || true), crate::auth::session::SessionStatus::Ended(_)));
+
     // The login being unlocked: an explicit header, else this Brum's cookie, else an older cookie
     let token_opt = auth_header
         .and_then(|h| h.strip_prefix("Bearer ").or_else(|| Some(h)))
@@ -914,8 +933,16 @@ pub async fn handle_unlock_session(
             state.rate_limiter.reset(&rate_key);
             state.rate_limiter.reset(&account_guard_key(&uname));
             tracing::info!("Session unlocked successfully for user '{}'", user.username);
+            if let Some((claims, token)) = live_login.as_ref().filter(|(c, _)| c.sub.eq_ignore_ascii_case(&user.username)) {
+                state.auth.unlock_session(claims);
+                let mut body = serde_json::json!({ "success": true, "message": "Session unlocked", "user": user });
+                if !session_cookie::wants_cookie_only(&headers) {
+                    body["token"] = serde_json::Value::String(token.clone());
+                }
+                return Ok(Json(body).into_response());
+            }
             let new_token = state.auth.generate_token(&user).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            let max_age_secs = state.config.server.session_duration_hours * 3600;
+            let max_age_secs = state.auth.login_hours() * 3600;
             let secure = is_request_secure_peer(&headers, peer_addr, &state.config.server.trusted_proxies);
             let mut body = serde_json::json!({
                 "success": true,
@@ -996,33 +1023,89 @@ pub async fn handle_reset_user_preferences(
     Ok(Json(serde_json::json!({ "success": true, "message": "User preferences reset to default" })))
 }
 
+/// The sign-in and locking rules (#206). Everyone may read them: the page follows them.
+/// `login_hours_from` names where the lifetime is set when it cannot be changed here.
 pub async fn handle_get_security_settings(
     State(state): State<AppState>,
-) -> Result<Json<crate::auth::SecuritySettings>, (StatusCode, String)> {
-    let settings = state.auth.get_security_settings()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to get security settings: {}", e)))?;
-    Ok(Json(settings))
+) -> Json<serde_json::Value> {
+    let mut body = serde_json::to_value(state.auth.session_rules()).unwrap_or_default();
+    body["login_hours_from"] = login_hours_locked_by(&state).map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
+    Json(body)
 }
 
+/// Where the login lifetime is set, when it is set outside Brum (config.toml or the environment)
+fn login_hours_locked_by(state: &AppState) -> Option<String> {
+    const KEY: &str = "server.session_duration_hours";
+    if let Some(var) = crate::config::saved::env_override(KEY) {
+        return Some(format!("the environment variable {var}"));
+    }
+    let file = crate::config::ConfigManager::read_config_file_table(state.config.server.config_file.as_deref());
+    if file.as_ref().is_some_and(|f| crate::config::saved::table_has(f, KEY)) {
+        return Some("config.toml".to_string());
+    }
+    if !state.config.server.allow_web_config_edit {
+        return Some("config.toml (settings can only be changed in the file)".to_string());
+    }
+    None
+}
+
+/// Saves the sign-in and locking rules; they apply at once, also to logins already made
 pub async fn handle_update_security_settings(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(payload): Json<crate::auth::SecuritySettings>,
+    Json(payload): Json<crate::auth::session::SessionRules>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let auth_header = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
-    if let Some(token_str) = auth_header.and_then(|h| h.strip_prefix("Bearer ")) {
-        let claims = state.auth.verify_token(token_str).map_err(|e| (StatusCode::UNAUTHORIZED, e.to_string()))?;
-        if claims.role != "admin" {
-            return Err((StatusCode::FORBIDDEN, "Only administrators can update security settings".to_string()));
-        }
-
-        state.auth.update_security_settings(&payload)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to update security settings: {}", e)))?;
-
-        Ok(Json(serde_json::json!({ "success": true, "message": "Security settings saved" })))
-    } else {
-        Err((StatusCode::UNAUTHORIZED, "Missing authorization token".to_string()))
+    let claims = crate::server::middleware::extract_claims_or_local(&state, &headers)
+        .map_err(|_| (StatusCode::UNAUTHORIZED, "Please sign in".to_string()))?;
+    if claims.role != "admin" {
+        return Err((StatusCode::FORBIDDEN, "Only administrators can change these settings".to_string()));
     }
+    payload.validate().map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let current = state.auth.session_rules();
+    let rules = payload;
+    if rules.login_hours != current.login_hours {
+        if let Some(from) = login_hours_locked_by(&state) {
+            return Err((StatusCode::CONFLICT, format!("How long sign-ins last is set in {from}; change it there.")));
+        }
+        state.auth.save_config_settings(&[("server.session_duration_hours".to_string(), Some(rules.login_hours.to_string()))])
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not save: {}", e)))?;
+    }
+    state.auth.set_session_rules(&rules)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not save: {}", e)))?;
+    let detail = format!(
+        "sign-ins last {} h; lock when idle: {} after {} min; sign out when idle: {}; wait for copies: {}",
+        rules.login_hours,
+        if rules.auto_lock_enabled { "on" } else { "off" },
+        rules.lock_minutes,
+        if rules.idle_signout_hours == 0 { "never".to_string() } else { format!("after {} h", rules.idle_signout_hours) },
+        if rules.lock_waits_for_copies { "yes" } else { "no" },
+    );
+    crate::tools::activity::record(&claims.sub, "settings.sessions", "", &detail, true);
+    Ok(Json(serde_json::json!({ "success": true, "message": "Saved. Already in use." })))
+}
+
+/// Locks this login (#206): the lock screen, also enforced by the server
+pub async fn handle_lock_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let claims = crate::server::middleware::extract_claims_or_local(&state, &headers)
+        .map_err(|_| (StatusCode::UNAUTHORIZED, "Please sign in".to_string()))?;
+    if state.config.server.enable_auth && !state.config.server.standalone {
+        state.auth.lock_session(&claims);
+    }
+    Ok(Json(serde_json::json!({ "locked": true })))
+}
+
+/// The page reports that the user did something (typing, clicking): the idle time starts again
+pub async fn handle_session_activity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let claims = crate::server::middleware::extract_claims_or_local(&state, &headers)
+        .map_err(|_| (StatusCode::UNAUTHORIZED, "Please sign in".to_string()))?;
+    state.auth.touch_session(&claims);
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]
@@ -1278,7 +1361,7 @@ async fn handle_change_own_password_inner(
         body["token"] = serde_json::Value::String(token.clone());
     }
     let mut resp = Json(body).into_response();
-    session_cookie::attach_login_cookie(resp.headers_mut(), &headers, &token, state.config.server.session_duration_hours * 3600, secure);
+    session_cookie::attach_login_cookie(resp.headers_mut(), &headers, &token, state.auth.login_hours() * 3600, secure);
     Ok(resp)
 }
 

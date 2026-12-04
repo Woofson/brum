@@ -432,7 +432,14 @@ impl TaskManager {
         }
     }
 
-    pub async fn list_tasks(&self) -> Vec<TaskInfo> {
+    /// Whether this user has a copy, move or similar job running (holds off the screen lock)
+    pub fn has_running_for(&self, username: &str) -> bool {
+        self.tasks.read().map(|map| {
+            map.values().any(|t| t.status == "running" && t.owner.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(username)))
+        }).unwrap_or(false)
+    }
+
+        pub async fn list_tasks(&self) -> Vec<TaskInfo> {
         self.prune_old_completed().await;
         if let Ok(map) = self.tasks.read() {
             let mut list: Vec<TaskInfo> = map.values().cloned().collect();

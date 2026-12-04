@@ -163,7 +163,6 @@ Each setting as it is called in Server Settings, its name in `config.toml`, and 
 | Can be opened from | `[server]` `host` | Every network this machine is on (`0.0.0.0`) |
 | Port | `[server]` `port` | `3140` |
 | Name of this machine | `[server]` `server_name` | empty |
-| Stay signed in for (hours) | `[server]` `session_duration_hours` | `72` |
 | Largest upload (MB) | `[server]` `upload_max_size_mb` | `20480` |
 | Extra web addresses Brum is opened at | `[server]` `allowed_origins` | none |
 | Reverse proxies to trust | `[server]` `trusted_proxies` | none |
@@ -210,6 +209,20 @@ Each setting as it is called in Server Settings, its name in `config.toml`, and 
 ### Safety
 
 The safety settings for everyone are on their own page, **Admin Control Panel → Security & Safety**, next to auto-lock. They are saved the same way as the other Server Settings.
+
+### Sign-ins & Locking
+
+Also on **Admin Control Panel → Security & Safety**. Brum's server enforces these for every open window, also for the same login in other tabs, and a change applies at once, without a restart. "Idle" means nobody typed or clicked in Brum; copies running on their own do not count.
+
+| Setting | In config.toml | Default |
+| :--- | :--- | :--- |
+| Sign-ins last | `[server]` `session_duration_hours` | 3 days (`72`) |
+| Sign out when idle for | saved in Brum only | 8 hours |
+| Lock the screen when idle | saved in Brum only | on |
+| Lock after | saved in Brum only | 15 minutes |
+| Don't lock during copies | saved in Brum only | on |
+
+A locked login can only be unlocked (with the password) or signed out; the lock lasts through a restart of Brum. Signing out when idle also happens while the screen is locked and when the browser is closed. If `session_duration_hours` is written in `config.toml`, the page shows it but it can only be changed in the file.
 
 | Setting | In config.toml | Default |
 | :--- | :--- | :--- |

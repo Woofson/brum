@@ -163,9 +163,11 @@ pub const SPECS: &[Spec] = &[
     s("ui.hostname_custom_glow", Kind::Color),
 ];
 
-/// Settings that only change how this machine is shown (the name badge, the login page, the
-/// browser tab title). Saving one of them takes effect at once, without a restart.
+/// Settings that take effect at once when saved, without a restart: how this machine is shown
+/// (the name badge, the login page, the browser tab title) and how long sign-ins last.
 pub const LIVE: &[&str] = &[
+    // How long sign-ins last (#206): Brum puts a new value in force at once
+    "server.session_duration_hours",
     "ui.window_title",
     "ui.login_title",
     "ui.login_subtitle_template",

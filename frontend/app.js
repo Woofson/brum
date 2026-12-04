@@ -3554,12 +3554,15 @@ async function checkAuthAndLoad() {
         return;
       }
 
-      if (isLocked) {
+      // With sign-in the server knows whether this login is locked (#206); otherwise the browser does
+      const lockedNow = (!isStandalone && !authDisabled && typeof App.user.locked === 'boolean') ? App.user.locked : isLocked;
+      if (lockedNow) {
         document.documentElement.classList.remove('auth-pending-login', 'auth-verifying');
         document.documentElement.classList.add('auth-pending-lock');
-        lockSession();
+        lockSession({ fromServer: true });
         return;
       }
+      if (isLocked) localStorage.removeItem('cd_is_locked');
 
       // INSTANT UI DISPLAY: Hydrate preferences from server then render panes!
       document.documentElement.classList.remove('auth-pending-login', 'auth-pending-lock', 'auth-verifying');
@@ -10503,7 +10506,7 @@ function accessRulesHtml(rules, removable) {
 
 const SS_GROUPS = [
   { id: 'reach', icon: 'globe', title: 'Network & Access', desc: 'Where Brum can be opened from, and how long people stay signed in.',
-    keys: ['server.host', 'server.port', 'server.server_name', 'server.session_duration_hours', 'server.upload_max_size_mb', 'server.allowed_origins', 'server.trusted_proxies'] },
+    keys: ['server.host', 'server.port', 'server.server_name', 'server.upload_max_size_mb', 'server.allowed_origins', 'server.trusted_proxies'] },
   { id: 'login', icon: 'log-in', title: 'Sign-in', desc: 'Which accounts can sign in to this Brum.',
     keys: ['auth.mode', 'auth.pam_service', 'auth.allow_guest', 'auth.min_password_length'] },
   { id: 'sso', icon: 'key-round', title: 'Single Sign-On', desc: 'Sign in with an account from Authentik, Keycloak, Authelia or a similar service.',
@@ -25861,7 +25864,15 @@ async function addCurrentPaneToQuickDest() {
 
 let lastUserActivityTime = Date.now();
 
-function lockSession() {
+// Lock the screen. With sign-in the server locks the login too (#206), so other tabs and
+// anyone holding the login can do nothing until it is unlocked. `fromServer`: the server
+// already locked it (idle rule, or locked in another tab); only show the lock screen.
+function lockSession(opts = {}) {
+  const shown = document.getElementById('session-lock-screen')?.classList.contains('active');
+  if (App.isLocked && shown) return;
+  if (!opts.fromServer && App.signedIn && !App.isStandalone) {
+    fetch('/api/auth/lock', { method: 'POST' }).catch(() => {});
+  }
   App.isLocked = true;
   localStorage.setItem('cd_is_locked', 'true');
   document.documentElement.classList.remove('auth-pending-login', 'auth-verifying', 'auth-ready');
@@ -26061,116 +26072,121 @@ async function submitUnlockSession() {
   }
 }
 
+// Idle time (#206). With sign-in the server keeps the time and decides when to lock or sign out:
+// the page reports typing and clicking (at most once a minute), and the task list poll notices
+// a lock or an ended login. Without sign-in (standalone) the page locks the screen by itself.
+const ACTIVITY_REPORT_MS = 60 * 1000;
+let lastActivityReport = 0;
+
+function reportActivity() {
+  if (!App.signedIn || App.isStandalone || App.isLocked) return;
+  const now = Date.now();
+  if (now - lastActivityReport < ACTIVITY_REPORT_MS) return;
+  lastActivityReport = now;
+  fetch('/api/auth/activity', { method: 'POST' }).catch(() => {});
+}
+
 function initInactivityTracker() {
   const updateActivity = () => {
     if (!App.isLocked) {
       lastUserActivityTime = Date.now();
+      reportActivity();
     }
   };
 
-  window.addEventListener('mousemove', updateActivity, { passive: true });
-  window.addEventListener('keydown', updateActivity, { passive: true });
-  window.addEventListener('touchstart', updateActivity, { passive: true });
-  window.addEventListener('pointerdown', updateActivity, { passive: true });
-  window.addEventListener('click', updateActivity, { passive: true });
-  window.addEventListener('scroll', updateActivity, { passive: true });
+  // Capture phase: also sees keys typed into the terminal and other tools
+  ['mousemove', 'keydown', 'touchstart', 'pointerdown', 'click', 'scroll', 'wheel'].forEach(t =>
+    window.addEventListener(t, updateActivity, { capture: true, passive: true }));
 
   setInterval(() => {
-    if (!App.signedIn) return;
-    const settings = App.securitySettings || {
-      auto_lock_enabled: true,
-      auto_lock_minutes: 15,
-      session_timeout_hours: 8,
-      lock_prevented_by_tasks: true
-    };
-
+    // Signed in: the server decides
+    if (App.signedIn || !App.user || App.isLocked) return;
+    const settings = App.securitySettings || { auto_lock_enabled: true, auto_lock_minutes: 15, lock_prevented_by_tasks: true };
     const idleMinutes = (Date.now() - lastUserActivityTime) / (60 * 1000);
-    const idleHours = idleMinutes / 60;
-
-    // 1. Auto-Lock when not yet locked
-    if (!App.isLocked && settings.auto_lock_enabled && idleMinutes >= settings.auto_lock_minutes) {
+    if (settings.auto_lock_enabled && idleMinutes >= settings.auto_lock_minutes) {
       const isTaskRunning = lastKnownTasksList && lastKnownTasksList.some(t => t.status === 'running');
-      if (isTaskRunning && settings.lock_prevented_by_tasks) {
-        return;
-      }
+      if (isTaskRunning && settings.lock_prevented_by_tasks) return;
       lockSession();
-    }
-
-    // 2. Session Timeout Expiration (even if locked)
-    if (idleHours >= settings.session_timeout_hours) {
-      const isTaskRunning = lastKnownTasksList && lastKnownTasksList.some(t => t.status === 'running');
-      if (!isTaskRunning) {
-        if (App.isLocked) {
-          const errMsg = document.getElementById('unlock-error-msg');
-          const passIn = document.getElementById('unlock-password-input');
-          if (errMsg) {
-            errMsg.innerHTML = `⚠️ <strong>Session timed out due to inactivity.</strong> Please log in again.<br><button type="button" class="btn btn-sm btn-accent" style="margin-top: 8px; width: 100%; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 6px;" data-on-click="logout"><i data-lucide="log-in" style="width: 14px; height: 14px;"></i> Go to Login</button>`;
-            errMsg.style.display = 'block';
-            if (window.lucide) lucide.createIcons({ root: errMsg });
-            bindActions(errMsg);
-          }
-          if (passIn) passIn.disabled = true;
-        } else {
-          logout();
-        }
-      }
     }
   }, 15000);
 }
 
+// The "Sign-ins & Locking" card (Admin -> Security & Safety, #206). The server enforces it.
+function setSelectValue(el, value, labelFn) {
+  if (!el) return;
+  const v = String(value);
+  if (![...el.options].some(o => o.value === v)) {
+    const opt = document.createElement('option');
+    opt.value = v;
+    opt.textContent = labelFn(Number(value));
+    el.appendChild(opt);
+  }
+  el.value = v;
+}
+
+function hoursLabel(h) {
+  if (h === 0) return 'Never';
+  if (h % 24 === 0) return h === 24 ? '1 day' : `${h / 24} days`;
+  return h === 1 ? '1 hour' : `${h} hours`;
+}
+
 async function loadAdminSecuritySettings() {
   try {
-    const resp = await fetch('/api/auth/security-settings', {
-      headers: {}
-    });
-    if (resp.ok) {
-      const s = await resp.json();
-      App.securitySettings = s;
-      const elLock = document.getElementById('setting-autolock-enabled');
-      const elMins = document.getElementById('setting-autolock-minutes');
-      const elHours = document.getElementById('setting-session-hours');
-      const elPrevent = document.getElementById('setting-autolock-prevent-tasks');
+    const resp = await fetch('/api/auth/security-settings');
+    if (!resp.ok) return;
+    const s = await resp.json();
+    App.securitySettings = s;
+    const elLock = document.getElementById('setting-autolock-enabled');
+    const elMins = document.getElementById('setting-autolock-minutes');
+    const elIdle = document.getElementById('setting-session-hours');
+    const elLogin = document.getElementById('setting-login-hours');
+    const elLoginNote = document.getElementById('setting-login-hours-note');
+    const elPrevent = document.getElementById('setting-autolock-prevent-tasks');
 
-      if (elLock) elLock.checked = s.auto_lock_enabled;
-      if (elMins) elMins.value = String(s.auto_lock_minutes);
-      if (elHours) elHours.value = String(s.session_timeout_hours);
-      if (elPrevent) elPrevent.checked = s.lock_prevented_by_tasks;
+    if (elLock) elLock.checked = !!s.auto_lock_enabled;
+    setSelectValue(elMins, s.auto_lock_minutes, m => `${m} minutes`);
+    setSelectValue(elIdle, s.session_timeout_hours, hoursLabel);
+    setSelectValue(elLogin, s.login_hours, hoursLabel);
+    if (elLogin) elLogin.disabled = !!s.login_hours_from;
+    if (elLoginNote) {
+      elLoginNote.textContent = s.login_hours_from ? `Set in ${s.login_hours_from}; change it there.` : '';
+      elLoginNote.style.display = s.login_hours_from ? '' : 'none';
     }
+    if (elPrevent) elPrevent.checked = !!s.lock_prevented_by_tasks;
   } catch (e) {
     console.warn('Failed to load security settings:', e);
   }
 }
 
 async function saveAdminSecuritySettings() {
-  const auto_lock_enabled = document.getElementById('setting-autolock-enabled')?.checked ?? true;
-  const auto_lock_minutes = parseInt(document.getElementById('setting-autolock-minutes')?.value || '15', 10);
-  const session_timeout_hours = parseInt(document.getElementById('setting-session-hours')?.value || '8', 10);
-  const lock_prevented_by_tasks = document.getElementById('setting-autolock-prevent-tasks')?.checked ?? true;
-
+  const current = App.securitySettings || {};
+  const num = (id, fallback) => {
+    const v = parseInt(document.getElementById(id)?.value ?? '', 10);
+    return Number.isFinite(v) ? v : fallback;
+  };
   const payload = {
-    auto_lock_enabled,
-    auto_lock_minutes,
-    session_timeout_hours,
-    lock_prevented_by_tasks
+    login_hours: num('setting-login-hours', current.login_hours || 72),
+    auto_lock_enabled: document.getElementById('setting-autolock-enabled')?.checked ?? true,
+    auto_lock_minutes: num('setting-autolock-minutes', 15),
+    session_timeout_hours: num('setting-session-hours', 8),
+    lock_prevented_by_tasks: document.getElementById('setting-autolock-prevent-tasks')?.checked ?? true
   };
 
   try {
     const resp = await fetch('/api/auth/security-settings', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-
     if (resp.ok) {
-      App.securitySettings = payload;
-      showToast('Security and auto-lock policies saved!', 'success');
+      App.securitySettings = { ...current, ...payload };
+      showToast('Saved. Already in use.', 'success');
     } else {
-      showToast('Failed to save security settings', 'error');
+      const msg = (await resp.text().catch(() => '')).trim();
+      showToast(msg || 'Could not save these settings', 'error');
     }
   } catch (e) {
-    showToast('Network error saving security settings', 'error');
+    showToast('Could not save these settings', 'error');
   }
 }
 
@@ -32667,6 +32683,8 @@ async function pollTasks() {
       return;
     }
     if (res.status === 401) handleSessionEnded();
+    // The server locked this login (idle, or locked in another tab) (#206)
+    if (res.status === 423) lockSession({ fromServer: true });
   } catch (e) {
     // Ignore polling errors
   }

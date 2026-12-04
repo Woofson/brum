@@ -336,6 +336,12 @@ fn allowed_before_new_password(path: &str, method: &axum::http::Method) -> bool 
         || (method == axum::http::Method::GET && matches!(path, "/api/config" | "/api/user/preferences"))
 }
 
+/// What a locked login may still do (#206): unlock, sign out, lock again, and what the page
+/// needs to show the lock screen
+fn allowed_while_locked(path: &str) -> bool {
+    matches!(path, "/api/auth/unlock" | "/api/auth/lock" | "/api/auth/logout" | "/api/auth/me" | "/api/system/status" | "/api/health" | "/api/config")
+}
+
 pub async fn auth_middleware(
     State(state): State<AppState>,
     mut req: axum::extract::Request,
@@ -412,6 +418,7 @@ pub async fn auth_middleware(
                 sid: None,
                 origin: None,
                 pwc: false,
+                iat: 0,
             };
             req.extensions_mut().insert(claims);
 
@@ -482,6 +489,7 @@ pub async fn auth_middleware(
             sid: None,
             origin: None,
             pwc: false,
+            iat: 0,
         };
         req.extensions_mut().insert(claims);
         return Ok(next.run(req).await);
@@ -600,6 +608,28 @@ pub async fn auth_middleware(
                 })),
             ));
         }
+        // #206: the admin's sign-in and locking rules (login lifetime, lock and sign out when idle)
+        let tasks = state.tasks.clone();
+        let user = claims.sub.clone();
+        match state.auth.check_session(&claims, move || tasks.has_running_for(&user)) {
+            crate::auth::session::SessionStatus::Ended(why) => {
+                if is_pub {
+                    // Public pages work without a login
+                    return Ok(next.run(req).await);
+                }
+                return Err((
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({ "error": why, "code": "session_expired" })),
+                ));
+            }
+            crate::auth::session::SessionStatus::Locked if !is_pub && !allowed_while_locked(&path) => {
+                return Err((
+                    StatusCode::LOCKED,
+                    Json(serde_json::json!({ "error": "The screen is locked. Unlock it to continue.", "code": "session_locked" })),
+                ));
+            }
+            _ => {}
+        }
         req.extensions_mut().insert(claims);
         return Ok(next.run(req).await);
     }
@@ -702,6 +732,7 @@ pub fn extract_claims_or_local(
             sid: None,
             origin: None,
             pwc: false,
+            iat: 0,
         });
     }
 
@@ -1850,6 +1881,7 @@ mod tests {
             sid: None,
             origin: None,
             pwc: false,
+            iat: 0,
         };
         assert!(rclone_remote_allowed(&user("admin", "[]"), "jotta"));
         assert!(rclone_remote_allowed(&user("user", r#"["remote"]"#), "jotta"));

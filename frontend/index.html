@@ -3042,14 +3042,43 @@
             <!-- File safety for everyone, drawn from the server settings (#203) -->
             <div id="ss-safety-body"><div class="act-empty">Loading…</div></div>
 
-            <!-- Card 1: Auto-Lock -->
-            <div class="settings-group-card">
+            <!-- Sign-ins & locking, enforced by the server (#206) -->
+            <div class="settings-group-card" id="session-rules-card">
               <div class="settings-card-header">
                 <h4 class="settings-section-title">
-                  <i data-lucide="lock"></i> Auto-Lock
+                  <i data-lucide="lock"></i> Sign-ins &amp; Locking
                 </h4>
               </div>
-              <p class="settings-card-desc">Lock the screen after a while without use. Copies keep running and open files stay open.</p>
+              <p class="settings-card-desc">How long a sign-in lasts, and what happens when nobody uses Brum for a while. Brum's server enforces these for every open window, and changes apply at once. Copies keep running and open files stay open while the screen is locked.</p>
+
+              <div class="settings-grid-2col">
+                <div class="settings-field">
+                  <label class="settings-field-label" for="setting-login-hours">Sign-ins last:</label>
+                  <select id="setting-login-hours" class="settings-select">
+                    <option value="1">1 hour</option>
+                    <option value="8">8 hours</option>
+                    <option value="24">1 day</option>
+                    <option value="72">3 days</option>
+                    <option value="168">7 days</option>
+                    <option value="720">30 days</option>
+                  </select>
+                  <div class="settings-field-hint">After this long people sign in again, whatever they are doing.</div>
+                  <div class="settings-field-hint" id="setting-login-hours-note" style="display: none;"></div>
+                </div>
+
+                <div class="settings-field">
+                  <label class="settings-field-label" for="setting-session-hours">Sign out when idle for:</label>
+                  <select id="setting-session-hours" class="settings-select">
+                    <option value="0">Never</option>
+                    <option value="1">1 hour</option>
+                    <option value="4">4 hours</option>
+                    <option value="8">8 hours</option>
+                    <option value="24">1 day</option>
+                    <option value="72">3 days</option>
+                  </select>
+                  <div class="settings-field-hint">Also when the screen is locked or the browser is closed.</div>
+                </div>
+              </div>
 
               <div style="display: flex; flex-direction: column; gap: 4px;">
                 <label class="settings-checkbox-row">
@@ -3065,24 +3094,12 @@
                 <div class="settings-field">
                   <label class="settings-field-label" for="setting-autolock-minutes">Lock after:</label>
                   <select id="setting-autolock-minutes" class="settings-select">
-                    <option value="5">5 Minutes Inactivity</option>
-                    <option value="10">10 Minutes Inactivity</option>
-                    <option value="15" selected>15 Minutes Inactivity (Recommended)</option>
-                    <option value="30">30 Minutes Inactivity</option>
-                    <option value="60">1 Hour Inactivity</option>
-                    <option value="120">2 Hours Inactivity</option>
-                  </select>
-                </div>
-
-                <div class="settings-field">
-                  <label class="settings-field-label" for="setting-session-hours">Sign-ins last:</label>
-                  <select id="setting-session-hours" class="settings-select">
-                    <option value="1">1 Hour</option>
-                    <option value="4">4 Hours</option>
-                    <option value="8" selected>8 Hours (Work Day)</option>
-                    <option value="24">24 Hours</option>
-                    <option value="72">3 Days</option>
-                    <option value="168">7 Days</option>
+                    <option value="5">5 minutes</option>
+                    <option value="10">10 minutes</option>
+                    <option value="15" selected>15 minutes (recommended)</option>
+                    <option value="30">30 minutes</option>
+                    <option value="60">1 hour</option>
+                    <option value="120">2 hours</option>
                   </select>
                 </div>
               </div>
@@ -3092,7 +3109,7 @@
                   <input type="checkbox" id="setting-autolock-prevent-tasks" checked>
                   <div>
                     <strong>Don't lock during copies</strong>
-                    <div class="settings-field-hint">Wait with locking while copies or moves are running.</div>
+                    <div class="settings-field-hint">Wait with locking while someone's copies or moves are running.</div>
                   </div>
                 </label>
               </div>

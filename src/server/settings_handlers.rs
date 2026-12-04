@@ -200,6 +200,10 @@ pub async fn handle_save_server_settings(State(state): State<AppState>, headers:
     state.auth.save_config_settings(&writes).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not save the settings: {e}")))?;
 
     let keys: Vec<&str> = writes.iter().map(|(k, _)| k.as_str()).collect();
+    // How long sign-ins last applies at once (#206)
+    if keys.contains(&"server.session_duration_hours") {
+        state.auth.set_login_hours(next.server.session_duration_hours);
+    }
     crate::tools::activity::record(&claims.sub, "server settings changed", &keys.join(", "), "", true);
     tracing::info!("{} changed server settings: {}", claims.sub, keys.join(", "));
     // The name badge, login page and tab title apply at once; everything else after a restart
