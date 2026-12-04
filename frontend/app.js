@@ -52,7 +52,7 @@ const DEFAULT_NOTE_PASSPHRASE = 'notedog';
 // TetraDog → Tetrion).
 // Runs before anything reads these settings.
 // The built-in Calculator and Tetrion were replaced by the Calculator and Tetrion Chewtoys (1.17)
-const LEGACY_TOOL_IDS = { notedog: 'notes', tetradog: 'chewtoy:tetrion', 'tetrion-classic': 'chewtoy:tetrion', calculator: 'chewtoy:calculator' };
+const LEGACY_TOOL_IDS = { notedog: 'notes', sounddog: 'mediaplayer', tetradog: 'chewtoy:tetrion', 'tetrion-classic': 'chewtoy:tetrion', calculator: 'chewtoy:calculator' };
 (function migrateLegacySavedNames() {
   try {
     const renames = [['cd_notedog_', 'cd_notes_'], ['cd_tetradog_', 'cd_tetrion_']];
@@ -3818,15 +3818,6 @@ function updateAppDocumentTitle() {
     const media = mediaplayerState.playlist[mediaplayerState.currentIndex];
     const mediaTitle = media.title || media.name || 'Media';
     document.title = `▶ ${mediaTitle} | ${baseTitle}`;
-    return;
-  }
-
-  // Legacy SoundDog audio fallback
-  if (typeof sounddogState !== 'undefined' && sounddogState.isPlaying && sounddogState.queue && sounddogState.queue[sounddogState.currentIndex]) {
-    const track = sounddogState.queue[sounddogState.currentIndex];
-    const trackTitle = track.title || track.name || 'Audio Track';
-    const artist = track.artist ? ` - ${track.artist}` : '';
-    document.title = `▶ ${trackTitle}${artist} | ${baseTitle}`;
     return;
   }
 
@@ -43364,10 +43355,6 @@ function dockGitToActivePane() {
   dockToolToPane('git', App.activePaneIndex);
 }
 
-function dockSoundDogToActivePane() {
-  dockToolToPane('sounddog', App.activePaneIndex);
-}
-
 function rebuildPaneDOM(paneIndex) {
   const oldPaneEl = document.getElementById(`pane-${paneIndex}`);
   const pane = App.panes[paneIndex];
@@ -43438,13 +43425,6 @@ function dockToolToPane(toolName, paneIndex) {
   // 6. Git: close git modal
   else if (toolName === 'git') {
     closeModal('git-modal');
-  }
-  // 8. SoundDog: hide floating window & pill
-  else if (toolName === 'sounddog') {
-    const win = document.getElementById('floating-sounddog-window');
-    if (win) win.style.display = 'none';
-    const pill = document.getElementById('sounddog-pill');
-    if (pill) pill.style.display = 'none';
   }
   // 9. Mediaplayer: hide floating window & pill
   else if (toolName === 'mediaplayer') {
@@ -43533,8 +43513,6 @@ function undockToolFromPane(paneIndex) {
     openFloatingTaskManager();
   } else if (tool === 'git') {
     openGitManager(paneIndex, pane.path);
-  } else if (tool === 'sounddog') {
-    openSoundDog();
   } else if (tool === 'mediaplayer') {
     openMediaPlayer();
   } else if (tool === 'renamer') {
@@ -43928,16 +43906,6 @@ function mountDockedTool(paneIndex) {
     `;
     bindActions(mount);
     loadGitStatusForDocked(paneIndex, pane.path);
-  }
-  // 7. DOCKED AUDIOPLAYER (AUDIO PLAYER & JUKEBOX)
-  else if (tool === 'sounddog') {
-    mount.innerHTML = `
-      <div class="docked-sounddog-box" style="display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden; background: var(--bg-panel); padding: 8px;" id="docked-sounddog-host-${paneIndex}"></div>
-    `;
-    bindActions(mount);
-    setTimeout(() => {
-      mountDockedSoundDog(paneIndex);
-    }, 50);
   }
   // 8. DOCKED MEDIAPLAYER (UNIVERSAL VIDEO & MEDIA ENGINE)
   else if (tool === 'mediaplayer') {
@@ -46503,145 +46471,6 @@ function mountDockedPdf(paneIndex) {
     if (window.lucide) lucide.createIcons();
   }
 }
-
-// ==========================================================================
-// 🎵 AUDIOPLAYER / SOUNDDOG BACKWARD-COMPATIBILITY ALIASES (#100)
-// ==========================================================================
-
-const sounddogState = {
-  get queue() { return mediaplayerState.playlist; },
-  set queue(val) { mediaplayerState.playlist = val; },
-  get currentIndex() { return mediaplayerState.currentIndex; },
-  set currentIndex(val) { mediaplayerState.currentIndex = val; },
-  get isPlaying() { return mediaplayerState.isPlaying; },
-  set isPlaying(val) { mediaplayerState.isPlaying = val; },
-  get isShuffle() { return mediaplayerState.isShuffle; },
-  set isShuffle(val) { mediaplayerState.isShuffle = val; },
-  get repeatMode() { return mediaplayerState.loopMode; },
-  set repeatMode(val) { mediaplayerState.loopMode = val; },
-  get volume() { return mediaplayerState.volume; },
-  set volume(val) { mediaplayerState.volume = val; },
-  get isMuted() { return mediaplayerState.isMuted; },
-  set isMuted(val) { mediaplayerState.isMuted = val; },
-  get playbackRate() { return mediaplayerState.playbackRate; },
-  set playbackRate(val) { mediaplayerState.playbackRate = val; }
-};
-
-function openSoundDog(initialPath = null, paneIndex = null) {
-  openMediaPlayer(initialPath, 'audio', paneIndex);
-}
-function openFloatingSoundDog(initialPath = null, paneIndex = null) {
-  openMediaPlayer(initialPath, 'audio', paneIndex);
-}
-
-function closeSoundDog(force = false) {
-  closeMediaPlayer(force);
-}
-
-function minimizeFloatingSoundDog() {
-  minimizeFloatingMediaPlayer();
-}
-
-function restoreFloatingSoundDog() {
-  restoreFloatingMediaPlayer();
-}
-
-function maximizeFloatingSoundDog() {
-  maximizeFloatingMediaPlayer();
-}
-
-function dismissSoundDogPill() {
-  dismissMediaPill();
-}
-
-function toggleSoundDogPlay() {
-  toggleMediaPlay();
-}
-
-function stopSoundDogPlay() {
-  dismissMediaPill();
-}
-
-function playNextSoundDogTrack() {
-  navMediaPlaylist(1);
-}
-
-function playPrevSoundDogTrack() {
-  navMediaPlaylist(-1);
-}
-
-function addTracksToSoundDogQueue(paths, autoPlayFirst = false, paneIndex = null) {
-  addTracksToMediaPlaylist(paths, autoPlayFirst, paneIndex);
-}
-
-function addCurrentPaneFolderToSoundDog(paneIndex = null) {
-  populateMediaPlaylistFromActivePane();
-}
-
-async function addDirectoryToSoundDog(dirPath, autoPlay = true, paneIndex = null) {
-  addDirectoryToMediaPlaylist(dirPath, autoPlay, paneIndex);
-}
-
-function dockSoundDogToActivePane() {
-  dockMediaPlayerToActivePane();
-}
-
-function mountDockedSoundDog(paneIndex) {
-  mountDockedMediaPlayer(paneIndex);
-}
-
-function setSoundDogVolume(val) {
-  changeMediaVolume(val);
-}
-
-function toggleSoundDogMute() {
-  toggleMediaMute();
-}
-
-function skipSoundDog(secs) {
-  skipMedia(secs);
-}
-
-function clearSoundDogQueue() {
-  clearMediaPlaylist();
-}
-
-function toggleSoundDogPlaylistDrawer() {
-  toggleMediaPlaylistDrawer();
-}
-
-function toggleSoundDogShuffle() {
-  toggleMediaShuffle();
-}
-
-function cycleSoundDogRepeat() {
-  cycleMediaLoop();
-}
-
-function loadSoundDogTrack(index, autoPlay = true) {
-  playMediaPlaylistItem(index);
-}
-
-function updateSoundDogHUD(track) {}
-function updateSoundDogPill() { updateMediaPill(); }
-function updateSoundDogDockedHUD() {}
-function renderSoundDogQueue() { renderMediaPlaylist(); }
-function startSoundDogVisualizer() {}
-function initSoundDogAudioEngine() {}
-function initSoundDogDragAndResize() {}
-function initSoundDogKeyboardShortcuts() {}
-function toggleSoundDogEqDrawer() {}
-function toggleSoundDogTimeMode() {}
-function parseSoundDogMetadata(track) {}
-function exportSoundDogM3U() {}
-function cycleSoundDogVizMode() {}
-function seekSoundDogFromEvent(event) { seekMediaFromBar(event); }
-function removeSoundDogSelectedTrack() {}
-function triggerSoundDogOpenFiles() {
-  const fileInput = document.getElementById('mediaplayer-file-picker');
-  if (fileInput) fileInput.click();
-}
-
 
 // ============================================================================
 // 🐶 COMMANDER FLEET: MULTI-HOST NODE SWITCHER & CLUSTER DIAGNOSTICS (#24)
