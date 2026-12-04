@@ -23,7 +23,8 @@ static HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::
 
 fn get_http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        // Fleet machines over https: their certificates are checked as Fleet certificates (#210)
+        crate::tools::fleet_tls::client_builder()
             .connect_timeout(Duration::from_secs(10))
             .pool_idle_timeout(Duration::from_secs(90))
             .tcp_nodelay(true)
@@ -573,7 +574,8 @@ pub async fn handle_fleet_ws_proxy(
 async fn tunnel_websocket(client_socket: WebSocket, remote_ws_url: String) {
     info!("Establishing WebSocket fleet tunnel to {}", remote_ws_url);
 
-    let (remote_socket, _) = match tokio_tungstenite::connect_async(&remote_ws_url).await {
+    let connector = remote_ws_url.starts_with("wss://").then(crate::tools::fleet_tls::websocket_connector);
+    let (remote_socket, _) = match tokio_tungstenite::connect_async_tls_with_config(&remote_ws_url, None, false, connector).await {
         Ok(res) => res,
         Err(e) => {
             warn!(

@@ -464,6 +464,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "walkdir",
+ "webpki-roots 1.0.11",
  "windows-service",
  "windows-sys 0.59.0",
  "winres",

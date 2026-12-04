@@ -223,13 +223,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     &config.auth.default_admin_pass,
                 )?;
                 tools::pairing::init(auth.db_path());
+                tools::fleet_tls::init(auth.db_path());
                 let my_name = name.unwrap_or_else(|| {
                     if !config.server.server_name.trim().is_empty() { config.server.server_name.clone() } else { server::system_handlers::get_system_hostname() }
                 });
                 let (main_url, code, db) = (positional[0].clone(), positional[1].clone(), auth.db_path().to_string());
-                let urls = tools::pairing::own_addresses(config.server.port, &main_url);
+                // When this Brum serves https, the main Brum learns its certificate while pairing
+                let own_certificate = server::tls::configured_fingerprint(&config);
+                let urls = tools::pairing::own_addresses(config.server.port, &main_url, own_certificate.is_some());
                 println!("Joining the Fleet of {} as '{}', reachable at {}", main_url, my_name, urls.join(", "));
-                let result = tokio::task::spawn_blocking(move || tools::pairing::join(&main_url, &code, &my_name, urls, &db)).await?;
+                let result = tokio::task::spawn_blocking(move || tools::pairing::join(&main_url, &code, &my_name, urls, &db, own_certificate)).await?;
                 match result {
                     Ok(main) => {
                         println!("Joined the Fleet of {}. Both machines now list each other.", main);
@@ -409,6 +412,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         tools::activity::init(auth_mgr.db_path(), config.activity.retention_days);
     }
     tools::pairing::init(auth_mgr.db_path());
+    tools::fleet_tls::init(auth_mgr.db_path());
     tools::access::init(auth_mgr.db_path());
     crate::logging::log_fleet_hint(&config, tools::pairing::joined_secret(auth_mgr.db_path()).is_some() || !tools::pairing::list().is_empty());
     let backup_mgr = tools::sync::BackupManager::new(auth_mgr.db())?.with_sftp_config(config.storage.sftp.clone());

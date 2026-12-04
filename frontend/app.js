@@ -249,7 +249,7 @@ const BRUM_ACTIONS = new Set([
   'resetHiddenDrives', 'resetImageTransform', 'resetKeybindingsToDefaults',
   'resetLayoutGapsToDefault', 'resetMenuConfigToDefaults', 'resetPaneName', 'resetRenamerRules',
   'resetServerPreferences', 'resetSettingsAvatar', 'resetSingleKeybind', 'resetToolsMenuToDefault',
-  'resetWindowTitleSetting', 'resolveConflictChoice', 'loadAccessRules', 'accWhoKindChanged', 'addAccessRule', 'removeAccessRule', 'showFleetNodeRules', 'openFleetPairing', 'closeFleetPairing', 'fleetPairRemove', 'openFleetJoin', 'fleetJoinRun', 'loadAdminActivity', 'loadMoreAdminActivity', 'downloadAdminActivity', 'openFleetwide', 'closeFleetwideWindow', 'minimizeFleetwideWindow', 'restoreFleetwideWindow', 'toggleFleetwideMaximize', 'dockFleetwideToActivePane', 'fwSetTab', 'fwPickGroup', 'fwToggleMachine', 'fwRunSearch', 'fwStop', 'fwOpenHit', 'fwRunSameFile', 'fwSameTick', 'fwSameCompare', 'fwRunSpace', 'openSendToMachines', 'fwSendUseSelection', 'fwSendStart', 'compareSyncPreview', 'compareSyncBack', 'compareSyncRun', 'compareSaveAsBackup', 'compareNodeChanged', 'restoreBackupWindow',
+  'resetWindowTitleSetting', 'resolveConflictChoice', 'loadAccessRules', 'accWhoKindChanged', 'addAccessRule', 'removeAccessRule', 'showFleetNodeRules', 'openFleetPairing', 'closeFleetPairing', 'fleetPairRemove', 'fleetCertTrust', 'fleetCertsLoad', 'openFleetJoin', 'fleetJoinRun', 'loadAdminActivity', 'loadMoreAdminActivity', 'downloadAdminActivity', 'openFleetwide', 'closeFleetwideWindow', 'minimizeFleetwideWindow', 'restoreFleetwideWindow', 'toggleFleetwideMaximize', 'dockFleetwideToActivePane', 'fwSetTab', 'fwPickGroup', 'fwToggleMachine', 'fwRunSearch', 'fwStop', 'fwOpenHit', 'fwRunSameFile', 'fwSameTick', 'fwSameCompare', 'fwRunSpace', 'openSendToMachines', 'fwSendUseSelection', 'fwSendStart', 'compareSyncPreview', 'compareSyncBack', 'compareSyncRun', 'compareSaveAsBackup', 'compareNodeChanged', 'restoreBackupWindow',
   'restoreConverterModal', 'restoreFloatingCadStudio', 'restoreFloatingDiff',
   'restoreFloatingDiskUsage', 'restoreFloatingDuplicateFinder', 'restoreFloatingEditor',
   'restoreFloatingHexEditor', 'restoreFloatingLogViewer', 'restoreFloatingMediaPlayer',
@@ -46889,10 +46889,11 @@ async function openFleetPairing() {
     <div class="fp-cmd"><code class="bk-mono">${escapeHtml(win)}</code><button class="btn btn-icon btn-xs" data-on-click="copyTextToClipboard" data-click-args="${actionArgs(win, 'Command copied')}" title="Copy"><i data-lucide="copy"></i></button></div>
     <div class="fp-muted">For a portable copy, use the brum.exe where you unpacked it.</div>
     <p class="fp-text">Or, in Brum on the new machine: <b>Fleet → Join a Fleet</b>, with the address <span class="bk-mono">${escapeHtml(origin)}</span> and this code.</p>
-    ${plainHttp ? '<div class="fp-note">This page is not encrypted (http). Pair over your own network or an overlay network such as NetBird or Tailscale, or put Brum behind https, so nobody can read the secret on the way.</div>' : ''}
+    ${plainHttp ? '<div class="fp-note">This page is not encrypted (http). Pair over your own network or an overlay network such as NetBird or Tailscale, or turn on HTTPS (Admin Control Panel → Server Settings → HTTPS) on both machines, so nobody can read the secret on the way.</div>' : ''}
     <div class="fp-status" id="fp-status"><i data-lucide="loader-2" class="spin"></i> Waiting for the new machine…</div>
     <div class="fp-label" style="margin-top: 14px;">Machines in this Brum's Fleet</div>
     <div id="fp-paired"></div>
+    <div id="fp-certs"></div>
     <div id="fp-manual"><button class="btn btn-xs" data-on-click="fleetManualForm"><i data-lucide="plus"></i> Add a machine by address</button></div>`);
   fleetPairListPaired();
   clearInterval(fleetPair.timer);
@@ -46977,6 +46978,73 @@ async function fleetPairListPaired() {
   box.innerHTML = rows.length ? rows.join('') : '<div class="fp-muted">None yet.</div>';
   bindActions(box);
   if (window.lucide) lucide.createIcons({ root: box });
+  if (isAdminUser()) fleetCertsLoad();
+}
+
+// ---- Certificates of Fleet machines over https (#210) ----
+async function fleetCertsLoad() {
+  const box = document.getElementById('fp-certs');
+  if (!box) return;
+  const machines = (fleetPair.machines || []).concat(App.config?.fleet?.nodes || []);
+  const anyHttps = machines.some(m => [...(m.urls || []), m.url].some(u => String(u || '').startsWith('https://')));
+  if (!anyHttps) { box.innerHTML = ''; return; }
+  box.innerHTML = '<div class="fp-label" style="margin-top: 12px;">Certificates of machines on https</div><div class="fp-muted"><i data-lucide="loader-2" class="spin"></i> Checking…</div>';
+  if (window.lucide) lucide.createIcons({ root: box });
+  let data;
+  try {
+    const resp = await fetch('/api/fleet/certificates');
+    if (!resp.ok) throw new Error(await resp.text());
+    data = await resp.json();
+  } catch (e) {
+    box.innerHTML = `<div class="fp-bad">Could not check the certificates: ${escapeHtml(e.message || String(e))}</div>`;
+    return;
+  }
+  fleetPair.certs = data.addresses || [];
+  const rows = fleetPair.certs.map((r, i) => {
+    const c = r.certificate;
+    let state, btn = '';
+    if (r.error) state = `<span class="fp-muted">${escapeHtml(r.error)}</span>`;
+    else if (c.publicly_trusted) state = '<span class="fp-cert-ok"><i data-lucide="lock"></i> Trusted: a certificate browsers trust</span>';
+    else if (c.trusted) state = '<span class="fp-cert-ok"><i data-lucide="lock"></i> Trusted: its own certificate, remembered</span>';
+    else {
+      state = c.changed
+        ? '<span class="fp-cert-bad"><i data-lucide="alert-triangle"></i> Its certificate changed. Brum does not connect until you trust the new one.</span>'
+        : '<span class="fp-cert-warn"><i data-lucide="shield-question"></i> Not trusted yet: Brum does not connect to it</span>';
+      btn = `<button class="btn btn-xs${c.changed ? '' : ' btn-accent'}" data-on-click="fleetCertTrust" data-click-args="${actionArgs(i)}"><i data-lucide="shield-check"></i> Compare and trust</button>`;
+    }
+    return `<div class="fp-paired-row">
+      <span><b>${escapeHtml(r.name || r.id)}</b> <span class="bk-mono fp-muted">${escapeHtml(r.url)}</span><br>${state}
+      ${c && !c.publicly_trusted ? `<br><span class="bk-mono fp-muted fp-cert-fp">${escapeHtml(c.fingerprint)}</span>` : ''}</span>
+      ${btn}
+    </div>`;
+  });
+  box.innerHTML = `<div class="fp-label" style="margin-top: 12px;">Certificates of machines on https <button class="btn btn-icon btn-xs" data-on-click="fleetCertsLoad" title="Check again"><i data-lucide="refresh-cw"></i></button></div>${rows.join('')}`;
+  bindActions(box);
+  if (window.lucide) lucide.createIcons({ root: box });
+}
+
+async function fleetCertTrust(i) {
+  const r = (fleetPair.certs || [])[i];
+  if (!r?.certificate) return;
+  const c = r.certificate;
+  const ok = await showConfirmDialog({
+    title: c.changed ? 'Trust the new certificate?' : 'Trust this certificate?',
+    subtitle: `${r.name || r.id} · ${r.url}`,
+    message: `Open Brum on ${r.name || 'that machine'}, go to Admin Control Panel → Server Settings → HTTPS, and check that it shows exactly the fingerprint below. Only trust it if they match.${c.changed ? ' A certificate that changed without anyone making a new one can mean someone is in between.' : ''}`,
+    // In two halves, so the whole fingerprint fits without scrolling
+    items: [c.fingerprint.slice(0, 47), c.fingerprint.slice(48)],
+    icon: 'shield-check', type: c.changed ? 'danger' : 'warning', confirmText: 'They match: trust it',
+  });
+  if (!ok) return;
+  try {
+    const resp = await fetch('/api/fleet/certificates/trust', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: r.id, fingerprint: c.fingerprint }) });
+    const text = await resp.text();
+    if (!resp.ok) throw new Error(text);
+    showToast(JSON.parse(text).message || 'Trusted.', 'success');
+  } catch (e) {
+    showToast(`Not trusted: ${e.message || e}`, 'error', 8000);
+  }
+  fleetCertsLoad();
 }
 
 /** The same move as Server Settings → Move them into Brum, started from Manage Fleet */

@@ -91,17 +91,39 @@ pub fn status(code: &str) -> CodeStatus {
     }
 }
 
+/// Over https the new machine does not send the code itself but this proof: the code mixed
+/// with the fingerprint of the certificate it saw (#210). Someone listening in learns nothing
+/// usable, and a proof made for a different certificate (someone in between) does not match.
+pub fn proof(code: &str, fingerprint: &str) -> String {
+    use hmac::{Hmac, Mac};
+    let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(normalize(code).as_bytes()).expect("any key length");
+    mac.update(b"brum-fleet-join:");
+    mac.update(fingerprint.as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
 /// Uses up a code for the machine `machine`; returns who made it. Every wrong code counts, and
 /// too many cancel all open codes, so guessing does not work.
 pub fn redeem(code: &str, machine: &str) -> Result<String, String> {
     use subtle::ConstantTimeEq;
     let wanted = normalize(code);
+    redeem_where(machine, |k| k.as_bytes().ct_eq(wanted.as_bytes()).into())
+}
+
+/// Like `redeem`, with the proof made from the code and this machine's certificate
+pub fn redeem_proof(proof_hex: &str, own_fingerprint: &str, machine: &str) -> Result<String, String> {
+    use subtle::ConstantTimeEq;
+    let given = proof_hex.trim().to_ascii_lowercase();
+    redeem_where(machine, |k| proof(k, own_fingerprint).as_bytes().ct_eq(given.as_bytes()).into())
+}
+
+fn redeem_where(machine: &str, matches: impl Fn(&str) -> bool) -> Result<String, String> {
     let mut c = codes().lock().map_err(|_| "Busy".to_string())?;
     let now = Instant::now();
     let found = c
         .open
         .iter()
-        .find(|(k, v)| v.joined.is_none() && v.expires > now && k.as_bytes().ct_eq(wanted.as_bytes()).into())
+        .find(|(k, v)| v.joined.is_none() && v.expires > now && matches(k))
         .map(|(k, _)| k.clone());
     match found {
         Some(k) => {
@@ -382,7 +404,15 @@ pub fn save_secret(db_path: &str, secret: &str) -> Result<PathBuf, String> {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct JoinRequest {
+    /// The pairing code (over http, or when the main Brum's certificate is publicly trusted)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub code: String,
+    /// Instead of the code: `proof(code, fingerprint of the main Brum's certificate)` (#210)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<String>,
+    /// The new machine's own certificate, when it serves https, so the main Brum trusts it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<String>,
     pub name: String,
     pub urls: Vec<String>,
     #[serde(default)]
@@ -404,11 +434,12 @@ pub struct JoinAnswer {
 
 /// The addresses other machines can reach this Brum on: its name, and the network address it
 /// uses towards the main Brum
-pub fn own_addresses(port: u16, main_url: &str) -> Vec<String> {
+pub fn own_addresses(port: u16, main_url: &str, https: bool) -> Vec<String> {
     let mut out = Vec::new();
+    let scheme = if https { "https" } else { "http" };
     let host = crate::server::system_handlers::get_system_hostname();
     if !host.is_empty() && host != "localhost" {
-        out.push(format!("http://{}:{}", host.to_lowercase(), port));
+        out.push(format!("{scheme}://{}:{}", host.to_lowercase(), port));
     }
     if let Some((_, h)) = crate::server::middleware::extract_remote_scheme_host(main_url) {
         let target_port = main_url.rsplit(':').next().and_then(|p| p.trim_end_matches('/').parse::<u16>().ok()).unwrap_or(80);
@@ -418,8 +449,8 @@ pub fn own_addresses(port: u16, main_url: &str) -> Vec<String> {
                     let ip = local.ip();
                     if !ip.is_unspecified() && !ip.is_loopback() {
                         out.push(match ip {
-                            std::net::IpAddr::V6(v6) => format!("http://[{v6}]:{port}"),
-                            v4 => format!("http://{v4}:{port}"),
+                            std::net::IpAddr::V6(v6) => format!("{scheme}://[{v6}]:{port}"),
+                            v4 => format!("{scheme}://{v4}:{port}"),
                         });
                     }
                 }
@@ -433,11 +464,38 @@ pub fn own_addresses(port: u16, main_url: &str) -> Vec<String> {
 /// Joins the Fleet of the Brum at `main_url` with `code`: asks it for the Fleet secret, keeps
 /// the secret next to this machine's database and lists the main Brum as a Fleet machine.
 /// Returns the main Brum's name. Brum must restart afterwards to sign logins with the secret.
-pub fn join(main_url: &str, code: &str, my_name: &str, my_urls: Vec<String>, db_path: &str) -> Result<String, String> {
+pub fn join(main_url: &str, code: &str, my_name: &str, my_urls: Vec<String>, db_path: &str, my_certificate: Option<String>) -> Result<String, String> {
     let main_url = main_url.trim().trim_end_matches('/').to_string();
     let main_url = if main_url.starts_with("http://") || main_url.starts_with("https://") { main_url } else { format!("http://{main_url}") };
-    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
-    let body = JoinRequest { code: code.to_string(), name: my_name.to_string(), urls: my_urls, os: std::env::consts::OS.to_string(), version: env!("CARGO_PKG_VERSION").to_string() };
+    let mut body = JoinRequest {
+        code: code.to_string(),
+        proof: None,
+        certificate: my_certificate,
+        name: my_name.to_string(),
+        urls: my_urls,
+        os: std::env::consts::OS.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+    };
+    // Over https with a certificate nobody vouches for (Brum's own): look at it, send a proof
+    // made from it instead of the code, and talk only to that exact certificate (#210)
+    let mut main_certificate = None;
+    let client = if main_url.starts_with("https://") {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+        let seen = rt.block_on(crate::tools::fleet_tls::look_at(&main_url))?;
+        if seen.publicly_trusted {
+            crate::tools::fleet_tls::blocking_builder()
+        } else {
+            body.proof = Some(proof(code, &seen.fingerprint));
+            body.code.clear();
+            main_certificate = Some(seen.fingerprint.clone());
+            crate::tools::fleet_tls::blocking_builder_for(&seen.fingerprint)
+        }
+    } else {
+        reqwest::blocking::Client::builder()
+    }
+    .timeout(Duration::from_secs(20))
+    .build()
+    .map_err(|e| e.to_string())?;
     let resp = client.post(format!("{main_url}/api/public/fleet/join")).json(&body).send().map_err(|e| format!("Cannot reach {main_url}: {e}"))?;
     let status = resp.status();
     let text = resp.text().unwrap_or_default();
@@ -455,8 +513,13 @@ pub fn join(main_url: &str, code: &str, my_name: &str, my_urls: Vec<String>, db_
     save_secret(db_path, answer.secret.trim())?;
     let taken: Vec<String> = list().into_iter().map(|m| m.id).collect();
     let existing = list().into_iter().find(|m| m.urls.iter().any(|u| u == &main_url));
+    let id = existing.map(|m| m.id).unwrap_or_else(|| make_id(&answer.name, &taken));
+    // The main Brum proved it knows the code for this certificate: remember it
+    if let Some(fp) = &main_certificate {
+        crate::tools::fleet_tls::trust(&id, std::slice::from_ref(&main_url), fp, "pairing")?;
+    }
     add(PairedMachine {
-        id: existing.map(|m| m.id).unwrap_or_else(|| make_id(&answer.name, &taken)),
+        id,
         name: answer.name.clone(),
         urls: vec![main_url],
         os: answer.os,
@@ -482,6 +545,12 @@ mod tests {
         assert_eq!(redeem(&display(&code).to_lowercase(), "nas").unwrap(), "admin");
         assert_eq!(status(&code), CodeStatus::Joined { machine: "nas".into() });
         assert!(redeem(&code, "again").is_err(), "a code works once");
+        // Over https: a proof made from the code and the certificate, once, only for that certificate
+        let code = new_code("admin");
+        let fp = "AB:CD";
+        assert!(redeem_proof(&proof(&code, "OTHER"), fp, "x").is_err(), "a proof for another certificate fails");
+        assert_eq!(redeem_proof(&proof(&display(&code).to_lowercase(), fp), fp, "nas").unwrap(), "admin");
+        assert!(redeem_proof(&proof(&code, fp), fp, "again").is_err(), "a code works once");
         // Ten wrong codes cancel every open code
         let other = new_code("admin");
         for _ in 0..MAX_WRONG_CODES {

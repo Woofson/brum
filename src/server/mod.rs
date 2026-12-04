@@ -266,6 +266,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/fleet/paired", get(pairing_handlers::handle_list_paired))
         .route("/api/fleet/paired/:id", axum::routing::delete(pairing_handlers::handle_remove_paired))
         .route("/api/fleet/machines", post(pairing_handlers::handle_add_machine))
+        .route("/api/fleet/certificates", get(pairing_handlers::handle_fleet_certificates))
+        .route("/api/fleet/certificates/trust", post(pairing_handlers::handle_trust_fleet_certificate))
         .route("/api/fleet/machines/:id", axum::routing::put(pairing_handlers::handle_edit_machine))
         .route("/api/admin/access-rules", get(access_handlers::handle_list_access_rules).post(access_handlers::handle_add_access_rule))
         .route("/api/admin/access-rules/:id", axum::routing::delete(access_handlers::handle_remove_access_rule))

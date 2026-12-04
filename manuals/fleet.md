@@ -114,9 +114,20 @@ The details are in [Copying and Moving Between Machines](configuration.md#5-copy
 ## Safety
 
 * **Trust**: a machine that holds the Fleet's secret can sign logins all others accept. Only pair machines you trust.
-* **Unencrypted networks**: over plain `http`, the secret travels unencrypted while pairing. Pair over your own network or an overlay network, or put Brum behind `https`.
+* **Unencrypted networks**: over plain `http`, the secret travels unencrypted while pairing, and so does everything else between the machines. Pair over your own network or an overlay network, or turn on HTTPS (**Admin Control Panel → Server Settings → HTTPS**) on the machines; see [Machines on https](#machines-on-https).
 * **Removing a machine**: **Manage Fleet** → **Add machine** lists the paired machines with **Remove**. That takes it off the list; to shut it out completely, change the Fleet's secret and pair the others again.
 * **Reports**: see [Security](https://github.com/Woofson/brum/blob/main/SECURITY.md) for how to report a problem and the published advisories.
+
+### Machines on https
+
+When machines serve HTTPS ([HTTPS](configuration.md#https)), everything between them is encrypted: opened folders, copies, terminals, backups. Each Brum checks the other machine's certificate on every new connection:
+
+* **A certificate browsers trust** (Let's Encrypt, `tailscale cert`) is accepted, as in a browser.
+* **Brum's own certificate** is accepted only once this Brum remembers it for that machine. Pairing with a code remembers both machines' certificates by itself: over https the new machine does not send the code, but a proof made from the code and the certificate it sees, so someone listening in learns nothing, and someone in between is noticed.
+* **Machines added by hand**, or written in `config.toml`: **Manage Fleet** → **Add machine** lists their certificates under **Certificates of machines on https**. **Compare and trust** shows the fingerprint. Check that the other machine shows the same one under **Server Settings → HTTPS**, then trust it.
+* **An unknown or changed certificate is never accepted quietly.** Brum does not connect, says why, and Manage Fleet shows the new fingerprint. A machine that made a new certificate (by itself every two years or so, or with **Make a new certificate**) has to be trusted again on the others. A certificate that changed without that can mean someone is in between.
+* Connections that are already open stay open; new ones check the certificate.
+* Removing a machine forgets its certificate.
 
 ---
 
@@ -128,4 +139,6 @@ The details are in [Copying and Moving Between Machines](configuration.md#5-copy
 | The machine says "unauthorized" | Both machines share the same secret (pair again with a new code), and your account exists on that machine with the same name. |
 | "This machine already uses a shared secret" when joining | The machine has `BRUM_JWT_SECRET`, `jwt_secret` or a secret file set. Remove it to join with a code, or give it the Fleet's secret by hand. |
 | "The code is wrong or has expired" | Codes work once, for 10 minutes. Make a new one. |
+| "The certificate of … is not trusted yet" or "… changed" | The machine uses Brum's own certificate. In **Manage Fleet** → **Add machine**, compare the fingerprint with the one that machine shows under **Server Settings → HTTPS**, then **Compare and trust**. |
+| Joining over https says the certificate changed during pairing | Something answered with a different certificate halfway. Try again on your own network. |
 | A copy goes through the browser and asks you to keep the tab open | The other machine runs Brum 1.22 or older. Update it. |

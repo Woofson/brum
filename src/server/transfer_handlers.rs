@@ -276,7 +276,7 @@ async fn start_direct(req: &TransferRequest, src: &Side, dst: &Side) -> Result<S
         "source": { "node": "remote", "url": src_url, "token": src_token, "folder": req.source.folder, "items": req.source.items.iter().map(|i| json!({ "name": i.name, "conflict": i.conflict })).collect::<Vec<_>>() },
         "dest": { "node": "local", "folder": req.dest.folder },
     });
-    let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+    let client = crate::tools::fleet_tls::client_builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
     let mut r = client.post(format!("{dst_url}/api/transfer/start")).json(&body);
     if let Some(t) = &dst_token {
         r = r.bearer_auth(t);
@@ -317,7 +317,7 @@ fn remote_req(client: &reqwest::Client, m: &Mirror, method: reqwest::Method, wha
 fn spawn_mirror(state: AppState, id: String, machine: String) {
     tokio::spawn(async move {
         let Some(m) = mirrors().lock().unwrap().get(&id).cloned() else { return };
-        let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(20)).build().unwrap();
+        let client = crate::tools::fleet_tls::client_builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(20)).build().unwrap();
         let mut misses = 0u32;
         let mut seen_logs = 0usize;
         loop {
@@ -400,7 +400,7 @@ pub async fn handle_transfer_retry(State(state): State<AppState>, headers: Heade
     }
     let mirror = mirrors().lock().unwrap().get(&id).cloned();
     if let Some(m) = mirror {
-        let client = reqwest::Client::builder().timeout(Duration::from_secs(20)).build().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let client = crate::tools::fleet_tls::client_builder().timeout(Duration::from_secs(20)).build().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         let resp = remote_req(&client, &m, reqwest::Method::POST, &format!("transfer/{}/retry", m.remote_id)).send().await.map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
         if !resp.status().is_success() {
             return Err((StatusCode::BAD_GATEWAY, resp.text().await.unwrap_or_default()));
@@ -501,7 +501,7 @@ async fn list_side_of(state: &AppState, side: &Side, recursive: bool, deep: bool
         }
         return Ok(map);
     };
-    let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
+    let client = crate::tools::fleet_tls::client_builder().connect_timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
     let mut r = client.post(format!("{url}/api/compare/list")).json(&json!({ "folder": side.folder, "recursive": recursive, "deep": deep }));
     if let Some(t) = token {
         r = r.bearer_auth(t);

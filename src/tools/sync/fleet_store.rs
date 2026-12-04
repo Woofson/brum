@@ -70,7 +70,7 @@ impl FleetStore {
     }
 
     fn client(&self) -> &reqwest::blocking::Client {
-        self.client.get_or_init(|| reqwest::blocking::Client::builder().timeout(None).connect_timeout(Duration::from_secs(10)).build().expect("HTTP client"))
+        self.client.get_or_init(|| crate::tools::fleet_tls::blocking_builder().timeout(None).connect_timeout(Duration::from_secs(10)).build().expect("HTTP client"))
     }
 
     fn path(&self, rel: &str) -> String {

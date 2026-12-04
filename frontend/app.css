@@ -18685,3 +18685,11 @@ input[type="checkbox"]:checked::after,
 .ss-https-off strong { color: #f87171; }
 .ss-https-warn { color: #fbbf24; }
 .ss-https-fp { font-size: 11px; word-break: break-all; color: var(--text); user-select: all; }
+
+/* ===== Fleet certificates (#210) ===== */
+.fp-cert-ok, .fp-cert-warn, .fp-cert-bad { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; }
+.fp-cert-ok svg, .fp-cert-warn svg, .fp-cert-bad svg { width: 12px; height: 12px; }
+.fp-cert-ok { color: #34d399; }
+.fp-cert-warn { color: #fbbf24; }
+.fp-cert-bad { color: #f87171; }
+.fp-cert-fp { font-size: 10.5px; word-break: break-all; }

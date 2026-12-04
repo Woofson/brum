@@ -462,6 +462,23 @@ pub fn prepare(config: &crate::config::AppConfig) -> Result<Option<Arc<Tls>>, St
     })))
 }
 
+/// The fingerprint of the certificate Brum serves when it starts with these settings (for
+/// `brum join`, which runs without the server). None when HTTPS is off or not set up yet.
+pub fn configured_fingerprint(config: &crate::config::AppConfig) -> Option<String> {
+    if config.server.standalone {
+        return None;
+    }
+    let path = match Mode::of(config).ok()? {
+        Mode::Off => return None,
+        Mode::SelfSigned => {
+            ensure_self_signed(config).ok()?;
+            self_signed_paths(config).0
+        }
+        Mode::Certificate => crate::config::expand_tilde_path(config.server.tls_cert.trim()),
+    };
+    first_certificate(&path).map(|der| fingerprint(&der))
+}
+
 impl Tls {
 /// The certificate served right now (DER, the first of the chain)
 pub fn served_certificate(&self) -> Option<Vec<u8>> {

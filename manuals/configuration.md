@@ -566,7 +566,7 @@ The **status** at the top of the HTTPS section shows whether Brum serves HTTPS (
 * **Tell browsers to always use https** (HSTS, off by default): browsers then refuse plain http to this address for a year, even if you turn HTTPS off again. Turn it on only once HTTPS works well, and not with Brum's own certificate.
 * **Desktop mode** (`brum -s`) stays on `http://localhost` and ignores these settings.
 * **Behind a reverse proxy**: nothing changes while Brum's own HTTPS is off. If you turn it on, let the proxy connect to Brum with `https://`, or the proxy gets the redirect to https.
-* **Fleet**: on the other Fleet machines, change this machine's address to `https://`. For now its certificate must be one they trust (Let's Encrypt or `tailscale cert`, for example); Brum's own certificate between Fleet machines comes later.
+* **Fleet**: on the other Fleet machines, change this machine's address to `https://`. Machines that pair with a code remember each other's certificates; for others, compare and trust the certificate in Manage Fleet. See [Machines on https](fleet.md#machines-on-https).
 
 ### In `config.toml` or the environment
 

@@ -38,7 +38,7 @@ pub async fn handle_pairing_code_status(State(state): State<AppState>, headers: 
 }
 
 /// A new machine joins with a code (no login: the code is the permission)
-pub async fn handle_pairing_join(State(state): State<AppState>, Json(req): Json<JoinRequest>) -> Result<Json<JoinAnswer>, ApiError> {
+pub async fn handle_pairing_join(State(state): State<AppState>, serving: Option<axum::Extension<crate::server::tls::Serving>>, headers: HeaderMap, Json(req): Json<JoinRequest>) -> Result<Json<JoinAnswer>, ApiError> {
     let name = req.name.trim().chars().take(80).collect::<String>();
     if name.is_empty() {
         return Err(bad("The new machine sent no name"));
@@ -55,10 +55,23 @@ pub async fn handle_pairing_join(State(state): State<AppState>, Json(req): Json<
     if urls.is_empty() {
         return Err(bad("The new machine sent no address this Brum can use"));
     }
-    let by = pairing::redeem(&req.code, &name).map_err(|e| (StatusCode::FORBIDDEN, json!({ "error": e }).to_string()))?;
+    // Over Brum's own https the new machine proves it knows the code for this certificate (#210)
+    let own_fp = serving.as_ref().filter(|_| crate::server::tls::request_came_over_tls(&headers)).and_then(|s| s.0 .0.served_certificate()).map(|der| crate::server::tls::fingerprint(&der));
+    let redeemed = match (&req.proof, &own_fp) {
+        (Some(p), Some(fp)) => pairing::redeem_proof(p, fp, &name),
+        (Some(_), None) => Err("This Brum does not serve its own https here; pair with the code instead.".to_string()),
+        (None, _) => pairing::redeem(&req.code, &name),
+    };
+    let by = redeemed.map_err(|e| (StatusCode::FORBIDDEN, json!({ "error": e }).to_string()))?;
     let existing = pairing::list().into_iter().find(|m| m.urls.iter().any(|u| urls.contains(u)));
     let taken: Vec<String> = crate::server::fleet::all_nodes(&state).into_iter().map(|n| n.id).collect();
     let id = existing.map(|m| m.id).unwrap_or_else(|| pairing::make_id(&name, &taken));
+    // The new machine's own certificate came with the code (or its proof): remember it
+    if let Some(fp) = req.certificate.as_deref().and_then(crate::tools::fleet_tls::normalize_fingerprint) {
+        if urls.iter().any(|u| u.starts_with("https://")) {
+            let _ = crate::tools::fleet_tls::trust(&id, &urls, &fp, "pairing");
+        }
+    }
     pairing::add(PairedMachine { id, name: name.clone(), urls: urls.clone(), os: req.os.clone(), role: "joined".into(), paired_at: chrono::Utc::now().timestamp(), paired_by: by.clone(), ..Default::default() })
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": e }).to_string()))?;
     crate::tools::activity::record(&by, "machine joined the Fleet", &name, &urls.join(", "), true);
@@ -74,7 +87,7 @@ pub struct JoinFromHereRequest {
 }
 
 /// On the new machine (Settings): join the Fleet of another Brum. Brum restarts afterwards.
-pub async fn handle_join_fleet(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<JoinFromHereRequest>) -> Result<Json<Value>, ApiError> {
+pub async fn handle_join_fleet(State(state): State<AppState>, serving: Option<axum::Extension<crate::server::tls::Serving>>, headers: HeaderMap, Json(req): Json<JoinFromHereRequest>) -> Result<Json<Value>, ApiError> {
     let claims = extract_claims_or_local(&state, &headers)?;
     require_admin(&claims)?;
     if !state.config.server.jwt_secret_source.is_empty() {
@@ -87,13 +100,15 @@ pub async fn handle_join_fleet(State(state): State<AppState>, headers: HeaderMap
     if main_url.is_empty() || normalize_len(&req.code) != 8 {
         return Err(bad("Type the main Brum's address and the 8-character code it shows"));
     }
-    let urls = pairing::own_addresses(state.config.server.port, &main_url);
+    // This machine's certificate, when it serves https, so the main Brum trusts it from the start
+    let own_certificate = serving.as_ref().and_then(|s| s.0 .0.served_certificate()).map(|der| crate::server::tls::fingerprint(&der));
+    let urls = pairing::own_addresses(state.config.server.port, &main_url, own_certificate.is_some());
     if urls.is_empty() {
         return Err(bad("This machine has no address other machines could use"));
     }
     let listens_locally = crate::instance::is_loopback_host(&state.config.server.host);
     let (name, db_path, code) = (own_name(&state), state.auth.db_path().to_string(), req.code.clone());
-    let joined = tokio::task::spawn_blocking(move || pairing::join(&main_url, &code, &name, urls, &db_path))
+    let joined = tokio::task::spawn_blocking(move || pairing::join(&main_url, &code, &name, urls, &db_path, own_certificate))
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     match joined {
@@ -128,6 +143,7 @@ pub async fn handle_remove_paired(State(state): State<AppState>, headers: Header
     require_admin(&claims)?;
     let name = pairing::list().into_iter().find(|m| m.id == id).map(|m| m.name).unwrap_or_else(|| id.clone());
     let removed = pairing::remove(&id).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    crate::tools::fleet_tls::forget_machine(&id);
     crate::tools::activity::record(&claims.sub, "paired machine removed", &name, "", removed);
     Ok(Json(json!({ "success": removed })))
 }
@@ -275,4 +291,48 @@ pub async fn handle_edit_machine(State(state): State<AppState>, headers: HeaderM
     crate::server::fleet::forget_live_address(&id);
     crate::tools::activity::record(&claims.sub, "Fleet machine changed", &name, "", true);
     Ok(Json(json!({ "success": true, "id": id })))
+}
+
+// ---------- Certificates of Fleet machines over https (#210) ----------
+
+/// Each Fleet machine's https addresses and the certificate each one shows, compared with
+/// what this Brum trusts
+pub async fn handle_fleet_certificates(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    require_admin(&extract_claims_or_local(&state, &headers)?)?;
+    let mut checks = Vec::new();
+    for node in crate::server::fleet::all_nodes(&state) {
+        for url in node.addresses().into_iter().filter(|u| u.starts_with("https://")) {
+            let (id, name) = (node.id.clone(), node.name.clone());
+            checks.push(async move {
+                let seen = crate::tools::fleet_tls::look_at(&url).await;
+                let mut row = json!({ "id": id, "name": name, "url": url });
+                match seen {
+                    Ok(s) => {
+                        row["certificate"] = serde_json::to_value(&s).unwrap_or(Value::Null);
+                    }
+                    Err(e) => row["error"] = json!(e),
+                }
+                row
+            });
+        }
+    }
+    let rows = futures_util::future::join_all(checks).await;
+    Ok(Json(json!({ "addresses": rows })))
+}
+
+#[derive(Deserialize)]
+pub struct TrustRequest {
+    pub id: String,
+    pub fingerprint: String,
+}
+
+/// An admin compared a Fleet machine's certificate and trusts it (for all its https addresses)
+pub async fn handle_trust_fleet_certificate(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<TrustRequest>) -> Result<Json<Value>, ApiError> {
+    let claims = extract_claims_or_local(&state, &headers)?;
+    require_admin(&claims)?;
+    let node = crate::server::fleet::all_nodes(&state).into_iter().find(|n| n.id == req.id)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "No Fleet machine with that id.".to_string()))?;
+    crate::tools::fleet_tls::trust(&node.id, &node.addresses(), &req.fingerprint, &claims.sub).map_err(bad)?;
+    crate::tools::activity::record(&claims.sub, "Fleet certificate trusted", &node.name, &req.fingerprint, true);
+    Ok(Json(json!({ "success": true, "message": format!("{} is trusted with this certificate.", node.name) })))
 }
