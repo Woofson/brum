@@ -1117,6 +1117,7 @@
               <div class="settings-field">
                 <label class="settings-field-label" for="settings-profile-email">Email:</label>
                 <input type="email" id="settings-profile-email" class="settings-input" placeholder="e.g. user@domain.com">
+                <div id="settings-profile-email-state" class="settings-field-hint" style="display: none;"></div>
               </div>
               <div class="settings-field">
                 <label class="settings-field-label" for="settings-profile-bio">About you:</label>
@@ -3141,6 +3142,45 @@
             </div>
 
             <!-- Two-factor authentication rules (#206) -->
+            <div class="settings-group-card" id="email-rules-card">
+              <div class="settings-card-header">
+                <h4 class="settings-section-title">
+                  <i data-lucide="mail"></i> Email Addresses
+                </h4>
+              </div>
+              <p class="settings-card-desc">With a confirmed address, people can use "Forgot password?" and get security notices. People confirm their own address with a code Brum emails them; addresses you set in Admin → Users count as confirmed.</p>
+
+              <div id="email-state-line" class="settings-field-hint" style="margin-bottom: 10px;">Loading…</div>
+
+              <div class="settings-field">
+                <label class="settings-field-label">Ask for a confirmed address:</label>
+                <div class="email-rule-grid">
+                  <label for="email-rule-admin">Administrators</label>
+                  <select id="email-rule-admin" class="settings-select email-rule" data-role="admin"><option value="off">Off</option><option value="remind">Remind</option><option value="require">Require</option></select>
+                  <label for="email-rule-user">Standard users</label>
+                  <select id="email-rule-user" class="settings-select email-rule" data-role="user"><option value="off">Off</option><option value="remind">Remind</option><option value="require">Require</option></select>
+                  <label for="email-rule-readonly">Read-only users</label>
+                  <select id="email-rule-readonly" class="settings-select email-rule" data-role="readonly"><option value="off">Off</option><option value="remind">Remind</option><option value="require">Require</option></select>
+                </div>
+                <div class="settings-field-hint">Remind: after signing in, people without one are asked to add it and may skip. Require: they cannot use Brum until they have added and confirmed one. Only while email is set up; single sign-on accounts are left out.</div>
+              </div>
+
+              <div class="settings-field">
+                <label class="settings-field-label">Brum accounts without an email address:</label>
+                <div id="email-without-list" class="settings-field-hint">Loading…</div>
+              </div>
+              <div class="settings-field" id="email-unconfirmed-field" style="display: none;">
+                <label class="settings-field-label">Brum accounts with an address that is not confirmed yet:</label>
+                <div id="email-unconfirmed-list" class="settings-field-hint"></div>
+              </div>
+
+              <div style="margin-top: 4px;">
+                <button type="button" class="btn btn-accent btn-sm" data-on-click="saveAdminSecuritySettings" style="height: 28px; display: inline-flex; align-items: center; gap: 5px;">
+                  <i data-lucide="check" style="width: 13px; height: 13px;"></i> Save
+                </button>
+              </div>
+            </div>
+
             <div class="settings-group-card" id="tf-rules-card">
               <div class="settings-card-header">
                 <h4 class="settings-section-title">
@@ -5847,6 +5887,10 @@
             <input type="radio" name="pw-reset-mode" value="set" data-on-change="updatePasswordResetMode">
             <span>Set a password</span>
           </label>
+          <label id="pw-reset-link-option" style="display: none; align-items: center; gap: 8px; font-size: 12.5px; margin: -4px 0 10px; cursor: pointer;">
+            <input type="radio" name="pw-reset-mode" value="link" data-on-change="updatePasswordResetMode">
+            <span>Email them a link to choose a new one <span style="color: var(--text-muted);">(72 hours)</span></span>
+          </label>
           <div id="pw-reset-fields" style="display: none;">
             <div class="form-group">
               <label for="pw-reset-new">New password</label>
@@ -5858,11 +5902,11 @@
             </div>
             <div style="font-size: 11.5px; color: var(--text-muted); margin-bottom: 8px;"><span class="pw-min-text">At least 12 characters</span>, not the username.</div>
           </div>
-          <label style="display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer;">
+          <label id="pw-reset-must-change-row" style="display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer;">
             <input type="checkbox" id="pw-reset-must-change" checked>
             <span>Must choose a new password at next login</span>
           </label>
-          <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 8px;">All of this user's current logins end.</div>
+          <div id="pw-reset-effect" style="font-size: 11.5px; color: var(--text-muted); margin-top: 8px;">All of this user's current logins end.</div>
           <div id="pw-reset-error" style="color: #ef4444; font-size: 12px; min-height: 16px; margin-top: 8px;"></div>
         </div>
         <div id="pw-reset-result" style="display: none;">
@@ -5893,6 +5937,21 @@
             <input type="text" id="new-user-username" class="pane-quick-filter" style="width: 100%; padding: 8px;" placeholder="e.g. john" required autocomplete="off">
           </div>
           <div class="form-group">
+            <label style="font-size: 11px;" for="new-user-email">Email (optional):</label>
+            <input type="email" id="new-user-email" class="pane-quick-filter" style="width: 100%; padding: 8px;" placeholder="e.g. john@example.com" autocomplete="off">
+          </div>
+          <div id="new-user-mode-part" style="display: none; flex-direction: column; gap: 4px;">
+            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer;">
+              <input type="radio" name="new-user-mode" value="set" checked data-on-change="updateAddUserMode">
+              <span>Set a password now</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer;">
+              <input type="radio" name="new-user-mode" value="invite" data-on-change="updateAddUserMode">
+              <span>Email them a link to choose their own password <span style="color: var(--text-muted);">(72 hours)</span></span>
+            </label>
+          </div>
+          <div id="new-user-password-part" style="display: flex; flex-direction: column; gap: 10px;">
+          <div class="form-group">
             <label style="font-size: 11px;">Password:</label>
             <div style="position: relative;">
               <input type="password" id="new-user-password" class="pane-quick-filter" style="width: 100%; padding: 8px 32px 8px 8px;" placeholder="Enter secure password" required autocomplete="new-password">
@@ -5910,6 +5969,7 @@
             <input type="checkbox" id="new-user-must-change" checked>
             <span>Must choose a new password at first login</span>
           </label>
+          </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
             <div class="form-group">
               <label style="font-size: 11px;">Role:</label>
@@ -5984,6 +6044,34 @@
         <button type="button" class="btn modal-action-btn" data-on-click="handleLogoutOrExit">Log out</button>
       </div>
     </div>
+  </div>
+
+  <!-- Add and confirm an email address (#207): the admin requires or suggests one. Not a
+       .modal-overlay, so Escape and "close all dialogs" cannot close it when it is required. -->
+  <div id="email-ask" role="dialog" aria-modal="true" aria-labelledby="email-ask-title" style="display: none; position: fixed; inset: 0; z-index: 100000; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.6); backdrop-filter: blur(4px); padding: 16px;">
+    <form class="modal-box" id="email-ask-form" data-submit-prevent data-on-submit="emailAskNext" style="width: 100%; max-width: 420px;" autocomplete="off">
+      <div class="modal-header">
+        <span id="email-ask-title"><i data-lucide="mail" style="width: 15px; height: 15px; vertical-align: -2px;"></i> Your email address</span>
+      </div>
+      <div class="modal-body">
+        <p id="email-ask-intro" style="margin: 0 0 12px; color: var(--text-muted); font-size: 13px;"></p>
+        <div class="form-group" id="email-ask-address-part">
+          <label for="email-ask-address">Email address</label>
+          <input type="email" id="email-ask-address" class="pane-quick-filter" style="width: 100%;" autocomplete="email">
+        </div>
+        <div class="form-group" id="email-ask-code-part" style="display: none;">
+          <label for="email-ask-code">Code from the email</label>
+          <input type="text" id="email-ask-code" class="pane-quick-filter bk-mono" style="width: 100%; letter-spacing: 3px;" inputmode="numeric" autocomplete="one-time-code" maxlength="9">
+          <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 6px;"><span id="email-ask-sent"></span> <a href="#" class="login-forgot-link" data-on-click="emailAskChange" data-click-prevent>Change address or send again</a></div>
+        </div>
+        <div id="email-ask-error" style="color: #ef4444; font-size: 12px; min-height: 16px; margin-top: 8px;"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn modal-action-btn" id="email-ask-logout" data-on-click="handleLogoutOrExit">Log out</button>
+        <button type="button" class="btn modal-action-btn" id="email-ask-later" data-on-click="emailAskLater">Later</button>
+        <button type="submit" class="btn btn-accent modal-action-btn" id="email-ask-go">Send code</button>
+      </div>
+    </form>
   </div>
 
   <div class="modal-overlay login-screen-overlay" id="login-modal">
@@ -6079,9 +6167,9 @@
         </div>
       </form>
       <!-- Choose a new password with a link from an email (#207) -->
-      <form id="login-reset" style="display: none;" data-submit-prevent data-on-submit="submitPasswordReset">
+      <form id="login-reset" style="display: none;" data-submit-prevent data-on-submit="submitLinkPassword">
         <div class="login-card-body">
-          <div class="login-reset-title">Choose a new password</div>
+          <div class="login-reset-title" id="reset-title">Choose a new password</div>
           <div class="login-2fa-hint" id="reset-intro">Checking the link…</div>
           <div id="reset-fields" style="display: none;">
             <input type="text" id="reset-username" autocomplete="username" style="display: none;" readonly>
@@ -6106,7 +6194,7 @@
           <div id="reset-error" class="login-error-msg" style="display: none;"></div>
         </div>
         <div class="login-card-footer">
-          <button type="button" class="btn btn-accent login-submit-btn" id="btn-reset-save" style="display: none;" data-on-click="submitPasswordReset">
+          <button type="button" class="btn btn-accent login-submit-btn" id="btn-reset-save" style="display: none;" data-on-click="submitLinkPassword">
             <i data-lucide="check" style="width: 14px; height: 14px;"></i>
             <span>Save the new password</span>
           </button>

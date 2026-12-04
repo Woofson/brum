@@ -1,6 +1,6 @@
 # Email
 
-> Let Brum send email through your own mail server or email provider: password reset links and notices about changes to an account.
+> Let Brum send email through your own mail server or email provider: password reset links, set-your-password links for new accounts, codes that confirm an address, and notices about changes to an account.
 
 Email is **optional**. Without it, Brum works exactly as before; anything that needs email simply does not show up.
 
@@ -56,13 +56,55 @@ What Brum does to keep this safe:
 * **Limits.** At most 3 emails per account and 10 requests per network address an hour. Wrong or old links count toward Brum's usual limit on sign-in tries.
 * Requests and resets are written to the **Activity Log**.
 
-**Which accounts can use it:** Brum's own accounts that have an email address and are not disabled. People add their own address in **Settings → Account → Profile**; admins can set it in **Admin → Users** (the **Email** field on each account). Accounts of the computer (Linux or Windows) and single sign-on accounts change their password there, so they get no email.
+**Which accounts can use it:** Brum's own accounts that have a **confirmed** email address (see [Email Addresses](#3-email-addresses)) and are not disabled. Accounts of the computer (Linux or Windows) and single sign-on accounts change their password there, so they get no link.
 
 **Behind a reverse proxy:** the link starts with **Brum's public address** from the Email settings, so it works from outside your network too.
 
 ---
 
-## 3. Security Notices
+## 3. Email Addresses
+
+### Adding and confirming your own
+
+People add their address in **Settings → Account → Profile**. Brum then needs to know the address really is theirs before it sends password links there:
+
+1. Under the Email field, click **Confirm it**.
+2. Brum emails a **6-digit code**. Type it into Brum. The code works for 15 minutes, and stops after 5 wrong tries.
+
+Until it is confirmed, the profile says *Not confirmed yet*, and "Forgot password?" sends nothing to it. Security notices still go to it. Changing the address makes it unconfirmed again.
+
+These count as confirmed straight away:
+
+* Addresses an **admin** types (in **Admin → Users** or the **New User** box).
+* Addresses saved **before** confirming existed.
+* An address a password link was used from, since only its owner could open the link.
+
+### Asking people for an address
+
+In **Admin Control Panel → Security & Safety → Email Addresses**, admins choose per role:
+
+| Choice | What happens |
+| :--- | :--- |
+| **Off** | Nothing is asked. |
+| **Remind** (default) | After signing in, people without a confirmed address get a box asking for one. **Later** hides it until the browser is closed. |
+| **Require** | People without a confirmed address can do nothing else until they add and confirm one (or log out). Brum enforces it, also through its API. |
+
+The rules only apply **while email is set up**. Single sign-on accounts are left out, since their address comes from the identity service. Accounts of this computer (Linux or Windows) are asked too, because Brum sends them security notices. When two-factor sign-in is also required, it is set up first.
+
+The same page says whether email works, and lists **Brum accounts without an email address**, and those whose address is not confirmed yet: the people who cannot use "Forgot password?".
+
+### Links from admins
+
+When email is set up, admins never have to type or see someone else's password:
+
+* **New User → Email them a link to choose their own password.** The person gets *Choose your Brum password* with their username and a button. The link works **once, for 72 hours**, and opens a welcome screen to choose a password. Until then nobody can sign in to the account: Brum gave it a random password nobody knows. Lost or too old? Use **Reset password → Email them a link**.
+* **Reset password → Email them a link to choose a new one.** For an account with a confirmed address. The link works once, for 72 hours, and **their current password keeps working until they use it**: a gentle answer to "I forgot my password". When an account may have been taken over, choose *Generate* or *Set a password* instead: they end every login at once.
+
+At most 3 links an hour per account. Sending one is written to the **Activity Log**.
+
+---
+
+## 4. Security Notices
 
 When email is set up, Brum tells people by email when something important happens to their account:
 
@@ -84,7 +126,7 @@ Each one says what happened, to which account, and when, and ends with: *If this
 
 ---
 
-## 4. Common Providers
+## 5. Common Providers
 
 Providers change these from time to time; their own help pages have the latest values.
 
@@ -101,7 +143,7 @@ Many providers no longer let programs sign in with your normal password once two
 
 ---
 
-## 5. Good to Know
+## 6. Good to Know
 
 ### No encryption
 
@@ -109,7 +151,7 @@ With *None*, your mail password and every email travel **unencrypted** between B
 
 ### Several machines (Fleet)
 
-Each Brum machine has its own email settings. Set up email on each machine whose accounts should get email.
+Each Brum machine has its own email settings, and its own rules for asking for an address. Set up email on each machine whose accounts should get email.
 
 ### Setting it in `config.toml`
 

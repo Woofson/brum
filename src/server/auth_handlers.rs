@@ -27,6 +27,9 @@ pub struct LoginResponse {
     /// The admin requires 2FA for this account and it must be set up before anything else (#206)
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub two_factor_setup_required: bool,
+    /// What to ask about the account's email address (#207): "require" or "remind"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email_ask: Option<&'static str>,
 }
 
 pub async fn handle_oidc_config(State(state): State<AppState>) -> Json<crate::auth::oidc::OidcPublicConfig> {
@@ -194,8 +197,10 @@ pub(super) fn login_response(state: &AppState, headers: &HeaderMap, peer_addr: O
     let body_token = if session_cookie::wants_cookie_only(headers) { String::new() } else { token.clone() };
     let login_on = state.config.server.enable_auth && !state.config.server.standalone;
     let must_change_password = login_on && state.auth.must_change_password(&user.username);
-    let two_factor_setup_required = login_on && state.auth.verify_token(&token).is_ok_and(|c| state.auth.needs_two_factor_setup(&c));
-    let mut resp = Json(LoginResponse { token: body_token, user, must_change_password, two_factor_setup_required }).into_response();
+    let claims = state.auth.verify_token(&token).ok();
+    let two_factor_setup_required = login_on && claims.as_ref().is_some_and(|c| state.auth.needs_two_factor_setup(c));
+    let email_ask = if login_on { claims.as_ref().and_then(|c| crate::server::email::ask_for_email(state, c)) } else { None };
+    let mut resp = Json(LoginResponse { token: body_token, user, must_change_password, two_factor_setup_required, email_ask }).into_response();
     session_cookie::attach_login_cookie(resp.headers_mut(), headers, &token, max_age_secs, secure);
     resp
 }
@@ -399,6 +404,9 @@ pub async fn handle_get_me(
         if let Ok(claims) = crate::server::middleware::extract_claims_or_local(&state, &headers) {
             if state.auth.needs_two_factor_setup(&claims) {
                 body["two_factor_setup_required"] = serde_json::Value::Bool(true);
+            }
+            if let Some(ask) = crate::server::email::ask_for_email(&state, &claims) {
+                body["email_ask"] = serde_json::Value::String(ask.into());
             }
         }
     }
@@ -661,6 +669,11 @@ pub async fn handle_update_profile(
         effective_avatar_url.as_deref(),
     ).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to update profile: {}", e)))?;
     if let Some(before) = before {
+        // A new address its owner typed counts once they confirm it with a code (#207)
+        let changed = before.email.as_deref().map(|e| e.trim().to_lowercase()) != new_email.map(|e| e.to_lowercase());
+        if changed && new_email.is_some() {
+            let _ = state.auth.set_email_unconfirmed(&username);
+        }
         crate::server::email::notify_email_changed(&state, &before, new_email);
     }
 
@@ -760,7 +773,7 @@ async fn handle_update_user_rbac_inner(
         let new_email = Some(raw.trim()).filter(|e| !e.is_empty());
         let before = state.auth.get_user_by_username(&username).ok().flatten();
         if let Some(before) = before.filter(|b| b.email.as_deref().map(str::trim).filter(|e| !e.is_empty()) != new_email) {
-            state.auth.set_user_email(&username, new_email).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not save the email address: {e}")))?;
+            state.auth.set_user_email(&username, new_email, true).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not save the email address: {e}")))?;
             crate::tools::activity::record(&claims.sub, "email address changed", &username, "", true);
             crate::server::email::notify_email_changed(&state, &before, new_email);
         }
@@ -796,6 +809,12 @@ pub struct CreateUserRequest {
     /// Must choose a new password at first sign-in (on unless switched off, #205)
     #[serde(default)]
     pub must_change_password: Option<bool>,
+    /// The account's email address (#207), confirmed because an admin set it
+    #[serde(default)]
+    pub email: Option<String>,
+    /// Email a link to choose their own password instead of setting one (#207)
+    #[serde(default)]
+    pub invite: bool,
 }
 
 async fn handle_create_user_inner(
@@ -805,9 +824,28 @@ async fn handle_create_user_inner(
 ) -> Result<Json<User>, (StatusCode, String)> {
     let claims = extract_claims_or_local(&state, &headers)?;
     require_admin(&claims)?;
+    let mut payload = payload;
+    let email = payload.email.as_deref().map(str::trim).filter(|e| !e.is_empty()).map(String::from);
+    if let Some(e) = email.as_deref() {
+        if e.len() > 254 || e.parse::<lettre::Address>().is_err() {
+            return Err((StatusCode::BAD_REQUEST, "That email address is not valid.".into()));
+        }
+    }
+    if payload.invite {
+        // Nobody knows this password: the person chooses theirs with the emailed link (#207)
+        if !crate::server::email::reset_available(&state) {
+            return Err((StatusCode::BAD_REQUEST, "Email is not set up on this machine (Server Settings → Email), so no link can be sent.".into()));
+        }
+        if email.is_none() {
+            return Err((StatusCode::BAD_REQUEST, "Type the email address the link goes to.".into()));
+        }
+        payload.password = crate::auth::generate_admin_password();
+        payload.must_change_password = Some(false);
+    }
     crate::auth::check_password_policy(&payload.password, &payload.username, None, state.config.auth.min_password_length)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("{e}.")))?;
     let must_change = payload.must_change_password.unwrap_or(true);
+    let invite = payload.invite;
     let new_name = payload.username.clone();
 
     let final_home = payload.home_dir.unwrap_or_else(|| {
@@ -855,6 +893,17 @@ async fn handle_create_user_inner(
     .map_err(|e| (StatusCode::BAD_REQUEST, format!("Failed to create user: {}", e)))?;
     if must_change {
         state.auth.set_must_change_password(&new_name, true).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    let mut created = created;
+    if let Some(e) = email.as_deref() {
+        state.auth.set_user_email(&new_name, Some(e), true).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        created.email = Some(e.to_string());
+    }
+    if invite {
+        crate::server::email::send_password_link(&state, &created, crate::server::email::LinkKind::Invite)
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, format!("The account was made, but the email could not be sent ({e}). Fix email, then use Reset password → Email a link.")))?;
+        crate::tools::activity::record(&claims.sub, "invitation sent", &new_name, "set-your-password link, valid 72 hours", true);
     }
     Ok(Json(created))
 }

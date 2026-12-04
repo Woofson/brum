@@ -18704,3 +18704,9 @@ input[type="checkbox"]:checked::after,
 .fp-cert-warn { color: #fbbf24; }
 .fp-cert-bad { color: #f87171; }
 .fp-cert-fp { font-size: 10.5px; word-break: break-all; }
+
+/* Email rules per role, Admin -> Security & Safety (#207) */
+.email-rule-grid { display: grid; grid-template-columns: max-content 140px; gap: 6px 12px; align-items: center; font-size: 12.5px; }
+.email-rule-grid .settings-select { height: 28px; }
+.email-state-ok { color: #34d399; }
+.email-state-warn { color: #f59e0b; }

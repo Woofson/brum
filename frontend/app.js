@@ -94,7 +94,7 @@ const BRUM_ACTION_EVENTS = [
 const BRUM_ACTION_SELECTOR = BRUM_ACTION_EVENTS
   .map(t => `[data-on-${t}], [data-${t}-stop], [data-${t}-prevent], [data-${t}-steps]`).join(', ');
 const BRUM_ACTIONS = new Set([
-  'cancelLoginCodeStep', 'showForgotPassword', 'submitForgotPassword', 'backToLogin', 'submitPasswordReset', 'startTwoFactorSetup', 'confirmTwoFactorSetup', 'cancelTwoFactorSetup', 'copyRecoveryCodes',
+  'cancelLoginCodeStep', 'showForgotPassword', 'submitForgotPassword', 'backToLogin', 'submitLinkPassword', 'emailAskNext', 'emailAskChange', 'emailAskLater', 'openEmailConfirm', 'updateAddUserMode', 'startTwoFactorSetup', 'confirmTwoFactorSetup', 'cancelTwoFactorSetup', 'copyRecoveryCodes',
   'downloadRecoveryCodes', 'finishRecoveryCodes', 'showTwoFactorConfirm', 'submitTwoFactorConfirm', 'cancelTwoFactorConfirm',
   'forgetRememberedDevice', 'resetUserTwoFactor',
   'fleetManualForm', 'fleetManualCancel', 'fleetManualSave',
@@ -3573,6 +3573,13 @@ async function checkAuthAndLoad() {
         showTwoFactorRequired();
         return;
       }
+      // The admin requires a confirmed email address: add it first (#207)
+      if (App.user.email_ask === 'require') {
+        document.documentElement.classList.remove('auth-pending-login', 'auth-pending-lock', 'auth-verifying');
+        document.documentElement.classList.add('auth-ready');
+        showEmailAsk('require');
+        return;
+      }
 
       // With sign-in the server knows whether this login is locked (#206); otherwise the browser does
       const lockedNow = (!isStandalone && !authDisabled && typeof App.user.locked === 'boolean') ? App.user.locked : isLocked;
@@ -3583,6 +3590,7 @@ async function checkAuthAndLoad() {
         return;
       }
       if (isLocked) localStorage.removeItem('cd_is_locked');
+      if (App.user.email_ask === 'remind') setTimeout(() => showEmailAsk('remind'), 1500);
 
       // INSTANT UI DISPLAY: Hydrate preferences from server then render panes!
       document.documentElement.classList.remove('auth-pending-login', 'auth-pending-lock', 'auth-verifying');
@@ -12101,14 +12109,25 @@ function openPasswordReset(username) {
   document.getElementById('pw-reset-result').style.display = 'none';
   document.getElementById('pw-reset-save').style.display = '';
   document.getElementById('pw-reset-cancel').textContent = 'Cancel';
+  const linkOption = document.getElementById('pw-reset-link-option');
+  linkOption.style.display = 'none';
   updatePasswordResetMode();
   showPasswordMinimum();
   showModal('pw-reset-modal');
+  // "Email them a link" when email can send links and the account has a confirmed address (#207)
+  fetch('/api/admin/email/accounts').then(r => r.ok ? r.json() : null).then(d => {
+    if (d?.ready && (d.confirmed || []).includes(username) && _pwResetUser === username) linkOption.style.display = 'flex';
+  }).catch(() => {});
 }
 
 function updatePasswordResetMode() {
   const mode = document.querySelector('input[name="pw-reset-mode"]:checked')?.value || 'generate';
   document.getElementById('pw-reset-fields').style.display = mode === 'set' ? '' : 'none';
+  document.getElementById('pw-reset-must-change-row').style.display = mode === 'link' ? 'none' : 'flex';
+  document.getElementById('pw-reset-effect').textContent = mode === 'link'
+    ? 'Their current password keeps working until they use the link. Then all of their logins end.'
+    : "All of this user's current logins end.";
+  document.getElementById('pw-reset-save').textContent = mode === 'link' ? 'Send link' : 'Reset password';
 }
 
 async function submitPasswordReset() {
@@ -12117,6 +12136,18 @@ async function submitPasswordReset() {
   const mode = document.querySelector('input[name="pw-reset-mode"]:checked')?.value || 'generate';
   const must_change = document.getElementById('pw-reset-must-change').checked;
   const errEl = document.getElementById('pw-reset-error');
+  if (mode === 'link') {
+    try {
+      const resp = await fetch(`/api/auth/users/${encodeURIComponent(username)}/password-link`, { method: 'POST' });
+      if (!resp.ok) { errEl.textContent = (await resp.text()).trim() || 'The link was not sent.'; return; }
+      const data = await resp.json();
+      closeModal('pw-reset-modal');
+      showToast(data.message || 'Link sent.', 'success');
+    } catch (e) {
+      errEl.textContent = `Error: ${e.message || e}`;
+    }
+    return;
+  }
   const body = { mode, must_change };
   if (mode === 'set') {
     const p1 = document.getElementById('pw-reset-new').value, p2 = document.getElementById('pw-reset-confirm').value;
@@ -12161,6 +12192,16 @@ function showAddUserPrompt() {
   if (again) again.value = '';
   const mustChange = document.getElementById('new-user-must-change');
   if (mustChange) mustChange.checked = true;
+  const emailInput = document.getElementById('new-user-email');
+  if (emailInput) emailInput.value = '';
+  const setMode = document.querySelector('input[name="new-user-mode"][value="set"]');
+  if (setMode) setMode.checked = true;
+  document.getElementById('new-user-mode-part').style.display = 'none';
+  updateAddUserMode();
+  // "Email them a link" only when email can send links (#207)
+  fetch('/api/admin/email/accounts').then(r => r.ok ? r.json() : null).then(d => {
+    document.getElementById('new-user-mode-part').style.display = d?.ready ? 'flex' : 'none';
+  }).catch(() => {});
   showPasswordMinimum();
   document.getElementById('new-user-role').value = 'user';
   document.getElementById('new-user-home').value = '/';
@@ -12175,22 +12216,36 @@ function showAddUserPrompt() {
   document.getElementById('new-user-username')?.focus();
 }
 
+function addUserInvites() {
+  return document.getElementById('new-user-mode-part')?.style.display !== 'none'
+    && document.querySelector('input[name="new-user-mode"]:checked')?.value === 'invite';
+}
+
+function updateAddUserMode() {
+  const invite = addUserInvites();
+  document.getElementById('new-user-password-part').style.display = invite ? 'none' : 'flex';
+  document.getElementById('new-user-password').required = !invite;
+  document.getElementById('btn-save-user').textContent = invite ? 'Create and send link' : 'Create User';
+}
+
 async function submitAddUser() {
   const username = document.getElementById('new-user-username').value.trim();
-  const password = document.getElementById('new-user-password').value;
+  const invite = addUserInvites();
+  const password = invite ? '' : document.getElementById('new-user-password').value;
+  const email = document.getElementById('new-user-email')?.value.trim() || '';
   const role = document.getElementById('new-user-role').value;
   const home_dir = document.getElementById('new-user-home').value.trim() || '/';
   const shell = document.getElementById('new-user-shell')?.value.trim() || '';
   const err = document.getElementById('add-user-error');
+  const fail = (t) => { if (err) { err.style.display = 'block'; err.textContent = t; } };
 
-  if (!username || !password) {
-    if (err) {
-      err.style.display = 'block';
-      err.textContent = 'Username and password are required.';
-    }
+  if (invite && !username) { fail('Type a username.'); return; }
+  if (invite && !email) { fail('Type the email address the link goes to.'); return; }
+  if (!invite && (!username || !password)) {
+    fail('Username and password are required.');
     return;
   }
-  const problem = checkNewPassword(password, document.getElementById('new-user-password-confirm')?.value ?? password, username);
+  const problem = invite ? null : checkNewPassword(password, document.getElementById('new-user-password-confirm')?.value ?? password, username);
   if (problem) {
     if (err) {
       err.style.display = 'block';
@@ -12204,12 +12259,13 @@ async function submitAddUser() {
     const resp = await fetch('/api/auth/users', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password, role, home_dir, shell: shell || null, must_change_password })
+      body: JSON.stringify({ username, password, role, home_dir, shell: shell || null, must_change_password, email: email || null, invite })
     });
 
     if (resp.ok) {
       closeModal('add-user-modal');
       loadUsersTable();
+      if (invite) showToast(`Account ${username} made. A link to choose a password was sent to ${email}; it works for 72 hours.`, 'success');
     } else {
       const msg = await resp.text();
       if (err) {
@@ -22758,6 +22814,7 @@ function openSettingsAccountTab() {
   if (avUrlInput) avUrlInput.value = user.avatar_url || localAvatar || '';
   preparePasswordCard(user);
   prepareTwoFactorCard();
+  showProfileEmailState();
 
   const statusEl = document.getElementById('settings-profile-save-status');
   if (statusEl) statusEl.style.display = 'none';
@@ -22840,6 +22897,127 @@ async function showTwoFactorRequired() {
   box.style.display = 'flex';
   if (window.lucide) lucide.createIcons({ root: box });
   await startTwoFactorSetup();
+}
+
+// ---- Adding and confirming one's email address (#207) ----
+const emailAsk = { mode: 'remind', step: 'address' };
+
+/// mode: 'require' (nothing else until done), 'remind' (may skip, once per browser session) or
+/// 'profile' (opened from Settings → Account)
+async function showEmailAsk(mode) {
+  const box = document.getElementById('email-ask');
+  if (!box) return;
+  if (mode === 'remind' && sessionStorage.getItem('brum_email_later')) return;
+  let st = null;
+  try {
+    const resp = await fetch('/api/auth/email');
+    if (resp.ok) st = await resp.json();
+  } catch (_) {}
+  if (!st || !st.email_on || st.sso || (st.confirmed && st.email)) {
+    if (mode === 'require') location.reload();
+    return;
+  }
+  emailAsk.mode = mode;
+  emailAsk.status = st;
+  const intro = document.getElementById('email-ask-intro');
+  intro.textContent = mode === 'require'
+    ? 'Your administrator asks for a confirmed email address, so Brum can send you a link if you forget your password and tell you about changes to your account. Add it to continue.'
+    : mode === 'remind'
+      ? 'Add an email address, so Brum can send you a link if you forget your password and tell you about changes to your account. Brum sends a code to check that it is yours.'
+      : 'Brum sends a code to this address to check that it is yours.';
+  document.getElementById('email-ask-logout').style.display = mode === 'require' ? '' : 'none';
+  const later = document.getElementById('email-ask-later');
+  later.style.display = mode === 'require' ? 'none' : '';
+  later.textContent = mode === 'remind' ? 'Later' : 'Cancel';
+  document.getElementById('email-ask-address').value = st.email || '';
+  document.getElementById('email-ask-code').value = '';
+  emailAskStep(st.code_sent_to && st.code_sent_to === st.email ? 'code' : 'address', st.code_sent_to ? `A code was sent to ${st.code_sent_to}.` : '');
+  box.style.display = 'flex';
+  if (window.lucide) lucide.createIcons({ root: box });
+}
+
+function emailAskStep(step, sentText) {
+  emailAsk.step = step;
+  document.getElementById('email-ask-address-part').style.display = step === 'address' ? '' : 'none';
+  document.getElementById('email-ask-code-part').style.display = step === 'code' ? '' : 'none';
+  document.getElementById('email-ask-go').textContent = step === 'address' ? 'Send code' : 'Confirm';
+  document.getElementById('email-ask-error').textContent = '';
+  if (sentText !== undefined) document.getElementById('email-ask-sent').textContent = sentText;
+  setTimeout(() => document.getElementById(step === 'address' ? 'email-ask-address' : 'email-ask-code')?.focus(), 50);
+}
+
+function emailAskChange() {
+  emailAskStep('address');
+}
+
+function emailAskLater() {
+  if (emailAsk.mode === 'remind') sessionStorage.setItem('brum_email_later', '1');
+  document.getElementById('email-ask').style.display = 'none';
+}
+
+async function emailAskNext() {
+  const err = document.getElementById('email-ask-error');
+  const btn = document.getElementById('email-ask-go');
+  const say = (t) => { err.textContent = t; };
+  btn.disabled = true;
+  try {
+    if (emailAsk.step === 'address') {
+      const email = document.getElementById('email-ask-address').value.trim();
+      if (!email || !email.includes('@')) { say('Type your email address.'); return; }
+      const resp = await fetch('/api/auth/email/code', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email })
+      });
+      if (!resp.ok) { say((await resp.text()).trim() || 'The code was not sent.'); return; }
+      const data = await resp.json();
+      if (App.user) App.user.email = email;
+      if (data.confirmed) { emailAskDone(); return; }
+      emailAskStep('code', data.message || '');
+    } else {
+      const code = document.getElementById('email-ask-code').value.trim();
+      if (!code) { say('Type the code from the email.'); return; }
+      const resp = await fetch('/api/auth/email/confirm', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code })
+      });
+      if (!resp.ok) { say((await resp.text()).trim() || 'The address was not confirmed.'); return; }
+      emailAskDone();
+    }
+  } catch (e) {
+    say(`Error: ${e.message || e}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function emailAskDone() {
+  document.getElementById('email-ask').style.display = 'none';
+  showToast('Email address confirmed.', 'success');
+  if (emailAsk.mode === 'require') { setTimeout(() => location.reload(), 400); return; }
+  const input = document.getElementById('settings-profile-email');
+  if (input && App.user?.email) input.value = App.user.email;
+  showProfileEmailState();
+}
+
+/// The line under the Email field in Settings → Account → Profile
+async function showProfileEmailState() {
+  const el = document.getElementById('settings-profile-email-state');
+  if (!el) return;
+  let st = null;
+  try {
+    const resp = await fetch('/api/auth/email');
+    if (resp.ok) st = await resp.json();
+  } catch (_) {}
+  if (!st || !st.email_on || st.sso || !st.email) { el.style.display = 'none'; return; }
+  el.style.display = '';
+  if (st.confirmed) {
+    el.innerHTML = '<span class="email-state-ok">✓ Confirmed</span>';
+  } else {
+    el.innerHTML = '<span class="email-state-warn">Not confirmed yet.</span> <a href="#" data-on-click="openEmailConfirm" data-click-prevent>Confirm it</a>';
+    bindActions(el);
+  }
+}
+
+function openEmailConfirm() {
+  showEmailAsk('profile');
 }
 
 async function loadRememberedDevices() {
@@ -23182,6 +23360,7 @@ async function saveSettingsUserProfile() {
         statusEl.style.color = '#34d399';
         statusEl.textContent = 'Profile details saved to server!';
       }
+      showProfileEmailState();
       showToast('Profile saved to server database', 'success');
       const meResp = await fetch('/api/auth/me');
       if (meResp.ok) {
@@ -26628,7 +26807,11 @@ async function loadAdminSecuritySettings() {
     const elUnlock = document.getElementById('setting-lock-requires-2fa');
     if (elUnlock) elUnlock.checked = !!s.lock_requires_2fa;
     setSelectValue(document.getElementById('setting-remember-2fa-days'), s.remember_2fa_days || 0, d => d ? `${d} days` : 'Off (always ask)');
+    document.querySelectorAll('#email-rules-card .email-rule').forEach(el => {
+      el.value = (s.email_rules || {})[el.dataset.role] || 'remind';
+    });
     loadTwoFactorWithout();
+    loadEmailAccounts();
   } catch (e) {
     console.warn('Failed to load security settings:', e);
   }
@@ -26645,6 +26828,28 @@ async function loadTwoFactorWithout() {
   } catch (_) { el.textContent = ''; }
 }
 
+async function loadEmailAccounts() {
+  const line = document.getElementById('email-state-line');
+  const without = document.getElementById('email-without-list');
+  if (!line || !without) return;
+  try {
+    const resp = await fetch('/api/admin/email/accounts');
+    if (!resp.ok) { line.textContent = ''; without.textContent = ''; return; }
+    const d = await resp.json();
+    if (!d.can_send) {
+      line.innerHTML = '<span class="email-state-warn">⚠ Email is off on this machine.</span> Forgot password, security notices and these rules do nothing until it is set up in Server Settings → Email.';
+    } else if (!d.ready) {
+      line.innerHTML = "<span class=\"email-state-warn\">⚠ Brum's public address is missing</span> in Server Settings → Email, so no password links can be sent. Codes and notices work.";
+    } else {
+      line.innerHTML = '<span class="email-state-ok">✓ Email is set up.</span> Forgot password and security notices are on.';
+    }
+    without.textContent = d.without?.length ? d.without.join(', ') : 'None.';
+    const field = document.getElementById('email-unconfirmed-field');
+    field.style.display = d.unconfirmed?.length ? '' : 'none';
+    document.getElementById('email-unconfirmed-list').textContent = (d.unconfirmed || []).join(', ');
+  } catch (_) { line.textContent = ''; }
+}
+
 async function saveAdminSecuritySettings() {
   const current = App.securitySettings || {};
   const num = (id, fallback) => {
@@ -26659,7 +26864,8 @@ async function saveAdminSecuritySettings() {
     lock_prevented_by_tasks: document.getElementById('setting-autolock-prevent-tasks')?.checked ?? true,
     require_2fa_roles: Array.from(document.querySelectorAll('#tf-rules-card .tf-role:checked')).map(el => el.value),
     lock_requires_2fa: !!document.getElementById('setting-lock-requires-2fa')?.checked,
-    remember_2fa_days: num('setting-remember-2fa-days', 0)
+    remember_2fa_days: num('setting-remember-2fa-days', 0),
+    email_rules: Object.fromEntries(Array.from(document.querySelectorAll('#email-rules-card .email-rule')).map(el => [el.dataset.role, el.value]))
   };
 
   try {
@@ -27279,6 +27485,12 @@ async function handleLoginSubmit() {
       showTwoFactorRequired();
       return;
     }
+    // The admin requires or suggests a confirmed email address (#207)
+    if (loginData.email_ask === 'require') {
+      showEmailAsk('require');
+      return;
+    }
+    if (loginData.email_ask === 'remind') setTimeout(() => showEmailAsk('remind'), 1500);
 
     // The theme list comes with the machine's settings: fetch it alongside the user's own
     // settings, so their theme can be shown straight away (#200)
@@ -27441,19 +27653,20 @@ async function showPasswordResetScreen(token) {
   } catch (e) {
     data = { valid: false, error: e.message };
   }
+  document.getElementById('reset-title').textContent = data.valid && data.invite ? 'Choose your password' : 'Choose a new password';
   if (data.valid) {
-    intro.innerHTML = `For the account <strong>${escapeHtml(data.username)}</strong>. At least ${Number(data.min_length) || 8} characters.`;
+    intro.innerHTML = `${data.invite ? 'Welcome to Brum. ' : ''}For the account <strong>${escapeHtml(data.username)}</strong>. At least ${Number(data.min_length) || 8} characters.`;
     document.getElementById('reset-username').value = data.username;
     fields.style.display = '';
     save.style.display = '';
     setTimeout(() => document.getElementById('reset-password')?.focus(), 50);
   } else {
-    intro.textContent = data.error || 'This link no longer works: it was used already, it is older than 30 minutes, or a newer one was sent.';
+    intro.textContent = data.error || 'This link no longer works: it was used already, it is too old, or a newer one was sent.';
     if (App.passwordResetAvailable !== false) again.style.display = '';
   }
 }
 
-async function submitPasswordReset() {
+async function submitLinkPassword() {
   const p1 = document.getElementById('reset-password').value;
   const p2 = document.getElementById('reset-password2').value;
   const err = document.getElementById('reset-error');

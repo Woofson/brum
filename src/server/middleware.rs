@@ -349,6 +349,13 @@ fn allowed_before_two_factor_setup(path: &str, method: &axum::http::Method) -> b
         || allowed_before_new_password(path, method)
 }
 
+/// What an account that must add and confirm an email address may still do (#207)
+fn allowed_before_email(path: &str, method: &axum::http::Method) -> bool {
+    // Two-factor setup comes first when both are required
+    matches!(path, "/api/auth/email" | "/api/auth/email/code" | "/api/auth/email/confirm")
+        || allowed_before_two_factor_setup(path, method)
+}
+
 /// What a locked login may still do (#206): unlock, sign out, lock again, and what the page
 /// needs to show the lock screen
 fn allowed_while_locked(path: &str) -> bool {
@@ -631,6 +638,18 @@ pub async fn auth_middleware(
                 Json(serde_json::json!({
                     "error": "Set up two-factor authentication before continuing",
                     "code": "two_factor_setup_required"
+                })),
+            ));
+        }
+        // #207: an account whose role must have a confirmed email address adds one first
+        if !must_change && !is_pub && !allowed_before_email(&path, req.method())
+            && state.auth.needs_email(&claims, || crate::server::email::can_send(&crate::server::email::current(&state)))
+        {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "Add and confirm your email address before continuing",
+                    "code": "email_required"
                 })),
             ));
         }

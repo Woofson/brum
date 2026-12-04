@@ -39,6 +39,16 @@ pub struct SessionRules {
     pub lock_requires_2fa: bool,
     /// Days a browser may skip the code after "remember this device"; 0 = off
     pub remember_2fa_days: u32,
+    /// What each role is asked about an email address (#207): "off", "remind" or "require".
+    /// Only applies while email is set up.
+    pub email_rules: std::collections::BTreeMap<String, String>,
+}
+
+/// The choices for `email_rules`
+pub const EMAIL_RULES: [&str; 3] = ["off", "remind", "require"];
+
+fn default_email_rules() -> std::collections::BTreeMap<String, String> {
+    ROLES.iter().map(|r| (r.to_string(), "remind".to_string())).collect()
 }
 
 pub const ROLES: [&str; 3] = ["admin", "user", "readonly"];
@@ -54,6 +64,7 @@ impl Default for SessionRules {
             require_2fa_roles: Vec::new(),
             lock_requires_2fa: false,
             remember_2fa_days: 0,
+            email_rules: default_email_rules(),
         }
     }
 }
@@ -78,7 +89,24 @@ impl SessionRules {
         if self.remember_2fa_days > 90 {
             return Err("Remembering a device must be between 0 (off) and 90 days".into());
         }
+        for (role, rule) in &self.email_rules {
+            if !ROLES.contains(&role.as_str()) {
+                return Err(format!("Unknown role '{role}'"));
+            }
+            if !EMAIL_RULES.contains(&rule.as_str()) {
+                return Err(format!("The email rule for {role} must be off, remind or require"));
+            }
+        }
         Ok(())
+    }
+
+    /// "off", "remind" or "require" for a role; Remind when the admin has not chosen
+    pub fn email_rule(&self, role: &str) -> &str {
+        self.email_rules
+            .iter()
+            .find(|(r, _)| r.eq_ignore_ascii_case(role))
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("remind")
     }
 
     pub fn requires_2fa(&self, role: &str) -> bool {

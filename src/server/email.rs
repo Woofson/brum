@@ -19,6 +19,12 @@ type ApiError = (StatusCode, String);
 
 /// How long a "forgot password" link works
 pub const RESET_MINUTES: i64 = 30;
+/// How long an admin's set-your-password link works
+pub const INVITE_HOURS: i64 = 72;
+/// How long an email confirmation code works
+const CODE_MINUTES: i64 = 15;
+/// Wrong tries before a confirmation code stops working
+const CODE_TRIES: i64 = 5;
 /// Reset emails per account per hour
 const RESET_PER_ACCOUNT: usize = 3;
 /// Reset requests per network address per hour
@@ -31,6 +37,11 @@ pub fn current(state: &AppState) -> EmailConfig {
     crate::config::saved::compose(file.as_ref(), &saved_now)
         .map(|c| c.email)
         .unwrap_or_else(|_| state.config.email.clone())
+}
+
+/// Switched on and filled in enough to send email (codes and notices; links also need `ready`).
+pub fn can_send(s: &EmailConfig) -> bool {
+    s.enabled && !s.host.trim().is_empty() && !s.from_address.trim().is_empty()
 }
 
 /// Switched on and filled in enough to send email with links in it.
@@ -209,7 +220,7 @@ fn notice_lines(s: &EmailConfig, user: &crate::auth::User, notice: Notice) -> Ve
 /// background, when email is set up and there is an address. Never holds up the change itself.
 pub fn notify(state: &AppState, user: &crate::auth::User, notice: Notice, to: Option<&str>) {
     let s = current(state);
-    if !s.enabled || s.host.trim().is_empty() || s.from_address.trim().is_empty() {
+    if !can_send(&s) {
         return;
     }
     let Some(to) = to.map(str::to_string).or_else(|| user.email.clone()).map(|t| t.trim().to_string()).filter(|t| t.contains('@')) else { return };
@@ -257,11 +268,13 @@ fn token_hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.trim().as_bytes()))
 }
 
-/// An account that may reset its password by email: Brum's own, not disabled, with an address
-fn can_reset(user: &crate::auth::User) -> bool {
+/// An account that may get password links by email: Brum's own, not disabled, with a
+/// confirmed address
+fn can_reset(state: &AppState, user: &crate::auth::User) -> bool {
     !user.is_disabled
         && !crate::auth::password_managed_elsewhere(user)
         && user.email.as_deref().map(|e| e.contains('@')).unwrap_or(false)
+        && state.auth.email_confirmed(&user.username)
 }
 
 fn client_ip(state: &AppState, headers: &HeaderMap, peer: Option<ConnectInfo<std::net::SocketAddr>>) -> String {
@@ -275,26 +288,75 @@ fn address_try(state: &AppState, ip: &str) -> Result<(), ApiError> {
     })
 }
 
-/// Makes a reset link for the account and emails it.
-async fn send_reset_link(state: &AppState, user: &crate::auth::User) -> Result<(), String> {
+/// Why a password link is sent: the person asked ("reset"), an admin set up a new account
+/// ("invite"), or an admin sent one to an existing account ("admin")
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LinkKind {
+    Reset,
+    Invite,
+    Admin,
+}
+
+impl LinkKind {
+    fn purpose(self) -> &'static str {
+        match self {
+            LinkKind::Reset => "reset",
+            LinkKind::Invite => "invite",
+            LinkKind::Admin => "admin",
+        }
+    }
+    fn seconds(self) -> i64 {
+        match self {
+            LinkKind::Reset => RESET_MINUTES * 60,
+            LinkKind::Invite | LinkKind::Admin => INVITE_HOURS * 3600,
+        }
+    }
+}
+
+/// Makes a password link for the account and emails it.
+pub async fn send_password_link(state: &AppState, user: &crate::auth::User, kind: LinkKind) -> Result<(), String> {
     let s = current(state);
     if !ready(&s) {
         return Err("Email is not set up".into());
     }
     let to = user.email.clone().filter(|e| e.contains('@')).ok_or("This account has no email address")?;
     let token = new_token();
-    let expires = chrono::Utc::now().timestamp() + RESET_MINUTES * 60;
-    state.auth.create_password_reset(&token_hash(&token), &user.username, "reset", expires).map_err(|e| e.to_string())?;
+    let expires = chrono::Utc::now().timestamp() + kind.seconds();
+    state.auth.create_password_reset(&token_hash(&token), &user.username, kind.purpose(), expires).map_err(|e| e.to_string())?;
     // The part after # never leaves the browser, so the secret stays out of server and proxy logs
     let url = format!("{}/#reset={}", base_url(&s), token);
     let name = user.full_name.clone().or(user.nickname.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| user.username.clone());
-    let lines = vec![
-        format!("Hello {},", name),
-        format!("Someone asked to reset the password of your Brum account ({}).", user.username),
-        format!("Use the button below to choose a new password. The link works once, for {} minutes.", RESET_MINUTES),
-        "If you did not ask for this, ignore this email: your password stays the same.".to_string(),
-    ];
-    send_mail(&s, &to, "Reset your Brum password", &lines, Some(("Choose a new password", &url))).await
+    let (subject, lines, label) = match kind {
+        LinkKind::Reset => (
+            "Reset your Brum password",
+            vec![
+                format!("Hello {},", name),
+                format!("Someone asked to reset the password of your Brum account ({}).", user.username),
+                format!("Use the button below to choose a new password. The link works once, for {} minutes.", RESET_MINUTES),
+                "If you did not ask for this, ignore this email: your password stays the same.".to_string(),
+            ],
+            "Choose a new password",
+        ),
+        LinkKind::Invite => (
+            "Choose your Brum password",
+            vec![
+                format!("Hello {},", name),
+                format!("An administrator has set up a Brum account for you. Your username is: {}", user.username),
+                format!("Use the button below to choose your password. The link works once, for {} hours.", INVITE_HOURS),
+            ],
+            "Choose your password",
+        ),
+        LinkKind::Admin => (
+            "Choose a new Brum password",
+            vec![
+                format!("Hello {},", name),
+                format!("An administrator sent you a link to choose a new password for your Brum account ({}).", user.username),
+                format!("Use the button below. The link works once, for {} hours. Until you use it, your current password keeps working.", INVITE_HOURS),
+            ],
+            "Choose a new password",
+        ),
+    };
+    send_mail(&s, &to, subject, &lines, Some((label, &url))).await
 }
 
 /// Public: whether the login page shows "Forgot password?".
@@ -342,7 +404,7 @@ pub async fn handle_forgot_password(
             .find(|u| u.email.as_deref().map(|e| e.trim().eq_ignore_ascii_case(&login)).unwrap_or(false)),
         None => None,
     };
-    let Some(user) = user.filter(can_reset) else { return Ok(answer) };
+    let Some(user) = user.filter(|u| can_reset(&state, u)) else { return Ok(answer) };
     if state.rate_limiter.check_and_record(&format!("reset:user:{}", user.username.to_lowercase()), RESET_PER_ACCOUNT, 3600).is_err() {
         tracing::warn!(username = %user.username, "Too many password reset emails for this account");
         return Ok(answer);
@@ -351,7 +413,7 @@ pub async fn handle_forgot_password(
     tracing::info!(username = %user.username, client_ip = %ip, "Password reset link requested");
     let st = state.clone();
     tokio::spawn(async move {
-        if let Err(e) = send_reset_link(&st, &user).await {
+        if let Err(e) = send_password_link(&st, &user, LinkKind::Reset).await {
             tracing::warn!("Could not send the password reset email: {}", e);
         }
     });
@@ -374,8 +436,9 @@ pub async fn handle_reset_check(
     address_try(&state, &client_ip(&state, &headers, peer))?;
     let found = state.auth.find_password_reset(&token_hash(&req.token)).ok().flatten();
     let user = found.as_ref().and_then(|(name, _)| state.auth.get_user_by_username(name).ok().flatten());
+    let purpose = found.as_ref().map(|(_, p)| p.clone()).unwrap_or_default();
     Ok(Json(match user.filter(|u| !u.is_disabled && !crate::auth::password_managed_elsewhere(u)) {
-        Some(u) => json!({ "valid": true, "username": u.username, "min_length": state.config.auth.min_password_length }),
+        Some(u) => json!({ "valid": true, "username": u.username, "min_length": state.config.auth.min_password_length, "invite": purpose == "invite" }),
         None => json!({ "valid": false }),
     }))
 }
@@ -396,8 +459,8 @@ pub async fn handle_reset_password(
 ) -> Result<Json<Value>, ApiError> {
     let ip = client_ip(&state, &headers, peer);
     address_try(&state, &ip)?;
-    let gone = || (StatusCode::BAD_REQUEST, "This link no longer works: it was used already, it is older than 30 minutes, or a newer one was sent. Ask for a new one.".to_string());
-    let (username, _purpose) = state.auth.find_password_reset(&token_hash(&req.token)).ok().flatten().ok_or_else(gone)?;
+    let gone = || (StatusCode::BAD_REQUEST, "This link no longer works: it was used already, it is too old, or a newer one was sent. Ask for a new one.".to_string());
+    let (username, purpose) = state.auth.find_password_reset(&token_hash(&req.token)).ok().flatten().ok_or_else(gone)?;
     let user = state.auth.get_user_by_username(&username).ok().flatten().ok_or_else(gone)?;
     if user.is_disabled || crate::auth::password_managed_elsewhere(&user) {
         return Err((StatusCode::BAD_REQUEST, "This account cannot change its password here.".into()));
@@ -412,10 +475,199 @@ pub async fn handle_reset_password(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not save the password: {e}")))?;
     state.auth.set_must_change_password(&user.username, false).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     state.rate_limiter.reset(&crate::server::auth_handlers::account_guard_key(&user.username));
-    crate::tools::activity::record(&user.username, "password reset by email", &ip, "", true);
-    notify(&state, &user, Notice::PasswordResetByLink, None);
+    let invite = purpose == "invite";
+    crate::tools::activity::record(&user.username, if invite { "password chosen with an invitation link" } else { "password reset by email" }, &ip, "", true);
+    // The link went to the account's address, so following it confirms the address too
+    let _ = state.auth.set_user_email(&user.username, user.email.as_deref(), true);
+    if !invite {
+        notify(&state, &user, Notice::PasswordResetByLink, None);
+    }
     tracing::info!(username = %user.username, client_ip = %ip, "Password reset with an email link");
     Ok(Json(json!({ "success": true, "username": user.username, "message": "Password saved. Sign in with your new password." })))
+}
+
+// ---------------- Set-your-password links from admins ----------------
+
+/// Admin: email an account a link to choose a new password (72 hours). The current password
+/// keeps working until the link is used.
+pub async fn handle_send_password_link(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(username): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let claims = extract_claims_or_local(&state, &headers)?;
+    require_admin(&claims)?;
+    if !reset_available(&state) {
+        return Err((StatusCode::BAD_REQUEST, "Email is not set up on this machine (Server Settings → Email).".into()));
+    }
+    let user = state.auth.get_user_by_username(&username).ok().flatten().ok_or((StatusCode::NOT_FOUND, "No such account.".to_string()))?;
+    if crate::auth::password_managed_elsewhere(&user) {
+        return Err((StatusCode::BAD_REQUEST, "This account's password is managed outside Brum.".into()));
+    }
+    if user.is_disabled {
+        return Err((StatusCode::BAD_REQUEST, "This account is disabled.".into()));
+    }
+    if !can_reset(&state, &user) {
+        return Err((StatusCode::BAD_REQUEST, "This account has no confirmed email address. Set one in its Email field first.".into()));
+    }
+    if state.rate_limiter.check_and_record(&format!("reset:admin:{}", user.username.to_lowercase()), RESET_PER_ACCOUNT, 3600).is_err() {
+        return Err((StatusCode::TOO_MANY_REQUESTS, "Three links were sent to this account in the last hour already.".into()));
+    }
+    send_password_link(&state, &user, LinkKind::Admin)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Could not send the email: {e}")))?;
+    crate::tools::activity::record(&claims.sub, "password link sent", &user.username, "by email, valid 72 hours", true);
+    Ok(Json(json!({ "success": true, "message": format!("Link sent to {}. It works for {} hours; until then their current password keeps working.", user.email.unwrap_or_default(), INVITE_HOURS) })))
+}
+
+// ---------------- Confirming one's own address ----------------
+
+/// What the page should ask this login about its email address: Some("require"), Some("remind")
+/// or None (confirmed already, rule off, email off, single sign-on or an API token)
+pub fn ask_for_email(state: &AppState, claims: &crate::auth::Claims) -> Option<&'static str> {
+    if claims.token_id.is_some() || state.auth.email_confirmed(&claims.sub) || state.auth.is_single_sign_on(&claims.sub) {
+        return None;
+    }
+    state.auth.get_user_by_username(&claims.sub).ok().flatten()?;
+    let rule = match state.auth.session_rules().email_rule(&claims.role) {
+        "require" => "require",
+        "remind" => "remind",
+        _ => return None,
+    };
+    can_send(&current(state)).then_some(rule)
+}
+
+fn code_hash(username: &str, code: &str) -> String {
+    token_hash(&format!("{}:{}", username.to_lowercase(), code.trim()))
+}
+
+fn signed_in(state: &AppState, headers: &HeaderMap) -> Result<crate::auth::User, ApiError> {
+    let claims = extract_claims_or_local(state, headers)?;
+    if claims.token_id.is_some() {
+        return Err((StatusCode::FORBIDDEN, "An API token cannot change the account's email address.".into()));
+    }
+    state.auth.get_user_by_username(&claims.sub).ok().flatten().ok_or((StatusCode::NOT_FOUND, "This account is not kept on this machine.".to_string()))
+}
+
+/// Signed in: the account's address, whether it is confirmed, and what the admin asks for
+pub async fn handle_email_status(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let user = signed_in(&state, &headers)?;
+    let sso = state.auth.is_single_sign_on(&user.username);
+    let rule = if sso { "off".to_string() } else { state.auth.session_rules().email_rule(&user.role).to_string() };
+    let on = can_send(&current(&state));
+    let pending = state.auth.email_code(&user.username).filter(|(_, _, exp, _)| *exp >= chrono::Utc::now().timestamp()).map(|(e, ..)| e);
+    Ok(Json(json!({
+        "email": user.email,
+        "confirmed": state.auth.email_confirmed(&user.username),
+        "rule": if on { rule } else { "off".into() },
+        "email_on": on,
+        "sso": sso,
+        "code_sent_to": pending,
+        "code_minutes": CODE_MINUTES,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct CodeRequest {
+    pub email: String,
+}
+
+/// Signed in: save the address (not confirmed yet when it is new) and email a 6-digit code to it
+pub async fn handle_send_email_code(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<CodeRequest>) -> Result<Json<Value>, ApiError> {
+    let user = signed_in(&state, &headers)?;
+    if state.auth.is_single_sign_on(&user.username) {
+        return Err((StatusCode::BAD_REQUEST, "Your address comes from single sign-on.".into()));
+    }
+    let s = current(&state);
+    if !can_send(&s) {
+        return Err((StatusCode::BAD_REQUEST, "Email is not set up on this machine.".into()));
+    }
+    let email = req.email.trim().to_string();
+    if email.len() > 254 || email.parse::<lettre::Address>().is_err() {
+        return Err((StatusCode::BAD_REQUEST, "That email address is not valid.".into()));
+    }
+    let same = user.email.as_deref().map(|e| e.trim().eq_ignore_ascii_case(&email)).unwrap_or(false);
+    if same && state.auth.email_confirmed(&user.username) {
+        return Ok(Json(json!({ "success": true, "confirmed": true, "message": "This address is confirmed already." })));
+    }
+    if state.rate_limiter.check_and_record(&format!("emailcode:{}", user.username.to_lowercase()), 5, 3600).is_err() {
+        return Err((StatusCode::TOO_MANY_REQUESTS, "Five codes were sent in the last hour. Try again later.".into()));
+    }
+    if !same {
+        state.auth.set_user_email(&user.username, Some(&email), false).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        crate::tools::activity::record(&user.username, "email address changed", "", "not confirmed yet", true);
+        notify_email_changed(&state, &user, Some(&email));
+    }
+    let code = format!("{:06}", rand::Rng::gen_range(&mut rand::rngs::OsRng, 0..1_000_000u32));
+    let expires = chrono::Utc::now().timestamp() + CODE_MINUTES * 60;
+    state.auth.save_email_code(&user.username, &email, &code_hash(&user.username, &code), expires).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let lines = vec![
+        format!("Your code to confirm this address for the Brum account {}:", user.username),
+        code.clone(),
+        format!("Type it into Brum. It works for {} minutes.", CODE_MINUTES),
+        "If you did not ask for this, ignore this email.".to_string(),
+    ];
+    send_mail(&s, &email, &format!("{} is your Brum confirmation code", code), &lines, None)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Could not send the code: {e}")))?;
+    Ok(Json(json!({ "success": true, "confirmed": false, "message": format!("A code was sent to {email}. It works for {CODE_MINUTES} minutes.") })))
+}
+
+#[derive(Deserialize)]
+pub struct ConfirmCodeRequest {
+    pub code: String,
+}
+
+/// Signed in: confirm the address with the code from the email
+pub async fn handle_confirm_email(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<ConfirmCodeRequest>) -> Result<Json<Value>, ApiError> {
+    let user = signed_in(&state, &headers)?;
+    let gone = |m: &str| (StatusCode::BAD_REQUEST, m.to_string());
+    let (email, hash, expires, tries) = state.auth.email_code(&user.username).ok_or_else(|| gone("No code is waiting. Ask for a new one."))?;
+    if expires < chrono::Utc::now().timestamp() {
+        return Err(gone("The code is too old. Ask for a new one."));
+    }
+    if tries >= CODE_TRIES {
+        return Err(gone("Too many wrong codes. Ask for a new one."));
+    }
+    if !user.email.as_deref().map(|e| e.trim().eq_ignore_ascii_case(email.trim())).unwrap_or(false) {
+        return Err(gone("The address was changed since the code was sent. Ask for a new one."));
+    }
+    if code_hash(&user.username, &req.code.replace([' ', '-'], "")) != hash {
+        state.auth.count_email_code_try(&user.username);
+        return Err((StatusCode::BAD_REQUEST, "That code is not right.".into()));
+    }
+    state.auth.set_user_email(&user.username, Some(email.trim()), true).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    crate::tools::activity::record(&user.username, "email address confirmed", "", "", true);
+    Ok(Json(json!({ "success": true, "confirmed": true, "message": "Address confirmed." })))
+}
+
+// ---------------- The admin's overview ----------------
+
+/// Admin: whether email works and which accounts lack a confirmed address
+pub async fn handle_email_accounts(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let claims = extract_claims_or_local(&state, &headers)?;
+    require_admin(&claims)?;
+    let s = current(&state);
+    let users = state.auth.list_users().unwrap_or_default();
+    let states = state.auth.email_states();
+    let mut without = Vec::new();
+    let mut unconfirmed = Vec::new();
+    let mut confirmed = Vec::new();
+    for u in users.iter().filter(|u| !u.is_disabled && !crate::auth::password_managed_elsewhere(u)) {
+        let Some((_, email, is_confirmed)) = states.iter().find(|(n, ..)| n == &u.username) else { continue };
+        match email.as_deref().filter(|e| e.contains('@')) {
+            None => without.push(u.username.clone()),
+            Some(_) if !is_confirmed => unconfirmed.push(u.username.clone()),
+            Some(_) => confirmed.push(u.username.clone()),
+        }
+    }
+    Ok(Json(json!({
+        "can_send": can_send(&s),
+        "ready": ready(&s),
+        "without": without,
+        "unconfirmed": unconfirmed,
+        "confirmed": confirmed,
+    })))
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
-//! #207 step 2: "forgot password" by email for Brum's own accounts.
+//! #207 step 2: "forgot password" by email for Brum's own accounts (addresses set by an admin,
+//! which count as confirmed; see email_confirm_test.rs for addresses people type themselves).
 //! Same answer whether or not an account exists, a link that works once for 30 minutes and is
 //! stored only as a hash, limits per account and address, every login ended, two-factor
 //! sign-in still asked, and any password change cancelling open links.
@@ -122,13 +123,8 @@ impl Brum {
 
     async fn add_user(&self, name: &str, email: Option<&str>) {
         let (st, body) = post(&self.c, format!("{}/api/auth/users", self.base), Some(&self.admin),
-            json!({ "username": name, "password": DANA_PASS, "role": "user", "home_dir": self._dir.path(), "must_change_password": false })).await;
+            json!({ "username": name, "password": DANA_PASS, "role": "user", "home_dir": self._dir.path(), "must_change_password": false, "email": email })).await;
         assert_eq!(st, 200, "{body}");
-        if let Some(e) = email {
-            let t = login(&self.c, &self.base, name, DANA_PASS).await.unwrap();
-            let (st, body) = post(&self.c, format!("{}/api/auth/profile", self.base), Some(&t), json!({ "email": e })).await;
-            assert_eq!(st, 200, "{body}");
-        }
     }
 
     async fn forgot(&self, login: &str) -> (u16, Value) {

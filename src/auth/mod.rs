@@ -498,6 +498,18 @@ impl AuthManager {
             [],
         )?;
 
+        // Codes that confirm an email address (#207): one pending code per account, hashed
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS email_codes (
+                username TEXT PRIMARY KEY,
+                email TEXT NOT NULL,
+                code_hash TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                tries INTEGER NOT NULL DEFAULT 0
+            )",
+            [],
+        )?;
+
         // Open password reset links (#207): only a hash of each link's secret is kept
         conn.execute(
             "CREATE TABLE IF NOT EXISTS password_resets (
@@ -670,6 +682,8 @@ impl AuthManager {
         let _ = conn.execute("ALTER TABLE users ADD COLUMN allowed_roots TEXT DEFAULT '[\"*\"]'", []);
         let _ = conn.execute("ALTER TABLE users ADD COLUMN is_pam INTEGER DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE users ADD COLUMN is_disabled INTEGER DEFAULT 0", []);
+        // #207: addresses saved before confirming existed count as confirmed
+        let _ = conn.execute("ALTER TABLE users ADD COLUMN email_confirmed INTEGER DEFAULT 1", []);
         let _ = conn.execute("ALTER TABLE users ADD COLUMN can_install_plugins INTEGER DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE users ADD COLUMN allowed_plugins TEXT DEFAULT '[\"*\"]'", []);
         let _ = conn.execute("ALTER TABLE users ADD COLUMN blocked_plugins TEXT DEFAULT '[]'", []);
@@ -1274,13 +1288,73 @@ impl AuthManager {
         Ok(true)
     }
 
-    /// Sets or removes (None) the account's email address (#207)
-    pub fn set_user_email(&self, username: &str, email: Option<&str>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    /// Sets or removes (None) the account's email address (#207). `confirmed`: an admin set it,
+    /// or its owner typed the code sent to it.
+    pub fn set_user_email(&self, username: &str, email: Option<&str>, confirmed: bool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
-        conn.execute("UPDATE users SET email = ?1 WHERE username = ?2", params![email, username])?;
+        conn.execute(
+            "UPDATE users SET email = ?1, email_confirmed = ?2 WHERE username = ?3",
+            params![email, confirmed as i64, username],
+        )?;
+        conn.execute("DELETE FROM email_codes WHERE username = ?1", params![username])?;
         drop(conn);
         self.invalidate_user_cache(username);
         Ok(())
+    }
+
+    /// Marks the account's current address as not confirmed yet (its owner changed it)
+    pub fn set_email_unconfirmed(&self, username: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute("UPDATE users SET email_confirmed = 0 WHERE username = ?1", params![username])?;
+        conn.execute("DELETE FROM email_codes WHERE username = ?1", params![username])?;
+        Ok(())
+    }
+
+    /// The account has an address and it is confirmed
+    pub fn email_confirmed(&self, username: &str) -> bool {
+        self.get_read_conn().ok().and_then(|conn| {
+            conn.query_row(
+                "SELECT email, COALESCE(email_confirmed, 1) FROM users WHERE username = ?1",
+                params![username],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?)),
+            ).optional().ok().flatten()
+        }).is_some_and(|(e, c)| e.is_some_and(|e| e.contains('@')) && c != 0)
+    }
+
+    /// Accounts and whether their address is confirmed: (username, email, confirmed)
+    pub fn email_states(&self) -> Vec<(String, Option<String>, bool)> {
+        let Ok(conn) = self.get_read_conn() else { return Vec::new() };
+        let Ok(mut stmt) = conn.prepare("SELECT username, email, COALESCE(email_confirmed, 1) FROM users ORDER BY username") else { return Vec::new() };
+        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)? != 0)))
+            .map(|rows| rows.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
+    /// Saves a new confirmation code for the account (the earlier one stops working)
+    pub fn save_email_code(&self, username: &str, email: &str, code_hash: &str, expires_at: i64) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "INSERT OR REPLACE INTO email_codes (username, email, code_hash, expires_at, tries) VALUES (?1, ?2, ?3, ?4, 0)",
+            params![username, email, code_hash, expires_at],
+        )?;
+        Ok(())
+    }
+
+    /// The pending code of an account: (email, code hash, expires at, tries)
+    pub fn email_code(&self, username: &str) -> Option<(String, String, i64, i64)> {
+        self.get_read_conn().ok().and_then(|conn| {
+            conn.query_row(
+                "SELECT email, code_hash, expires_at, tries FROM email_codes WHERE username = ?1",
+                params![username],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            ).optional().ok().flatten()
+        })
+    }
+
+    pub fn count_email_code_try(&self, username: &str) {
+        if let Ok(conn) = self.db.lock() {
+            let _ = conn.execute("UPDATE email_codes SET tries = tries + 1 WHERE username = ?1", params![username]);
+        }
     }
 
     /// Whether the account must choose a new password before doing anything else (#205)
@@ -1435,6 +1509,7 @@ impl AuthManager {
         conn.execute("DELETE FROM two_factor WHERE username = ?1", params![username])?;
         conn.execute("DELETE FROM trusted_devices WHERE username = ?1", params![username])?;
         conn.execute("DELETE FROM password_resets WHERE username = ?1", params![username])?;
+        conn.execute("DELETE FROM email_codes WHERE username = ?1", params![username])?;
         Self::bump_session_generation(&conn, username)?;
         self.invalidate_user_cache(username);
         Ok(affected > 0)
@@ -2533,6 +2608,17 @@ impl AuthManager {
 
     /// The admin requires 2FA for this account's role and it is not set up yet: the login can do
     /// nothing but set it up (a login made with a code on another Fleet machine already has one)
+    /// The admin requires a confirmed address for this account's role and it has none (#207).
+    /// `email_on` is asked only when it matters (it reads the email settings).
+    pub fn needs_email(&self, claims: &Claims, email_on: impl FnOnce() -> bool) -> bool {
+        claims.token_id.is_none()
+            && self.sessions.rules().email_rule(&claims.role) == "require"
+            && self.get_user_by_username(&claims.sub).ok().flatten().is_some()
+            && !self.email_confirmed(&claims.sub)
+            && !self.is_single_sign_on(&claims.sub)
+            && email_on()
+    }
+
     pub fn needs_two_factor_setup(&self, claims: &Claims) -> bool {
         let rules = self.sessions.rules();
         !claims.mfa && rules.requires_2fa(&claims.role) && !self.two_factor_enabled(&claims.sub) && !self.is_single_sign_on(&claims.sub)
@@ -2674,6 +2760,14 @@ impl AuthManager {
             require_2fa_roles: get("require_2fa_roles").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
             lock_requires_2fa: get("lock_requires_2fa").map(|v| v == "true").unwrap_or(d.lock_requires_2fa),
             remember_2fa_days: get("remember_2fa_days").and_then(|v| v.parse().ok()).unwrap_or(d.remember_2fa_days),
+            // Roles the admin has not chosen for keep the default (Remind)
+            email_rules: {
+                let mut rules = d.email_rules.clone();
+                if let Some(saved) = get("email_rules").and_then(|v| serde_json::from_str::<std::collections::BTreeMap<String, String>>(&v).ok()) {
+                    rules.extend(saved);
+                }
+                rules
+            },
         }
     }
 
@@ -2691,6 +2785,7 @@ impl AuthManager {
                 ("require_2fa_roles", serde_json::to_string(&rules.require_2fa_roles)?),
                 ("lock_requires_2fa", rules.lock_requires_2fa.to_string()),
                 ("remember_2fa_days", rules.remember_2fa_days.to_string()),
+                ("email_rules", serde_json::to_string(&rules.email_rules)?),
             ] {
                 conn.execute("INSERT OR REPLACE INTO security_settings (key, value) VALUES (?1, ?2)", params![key, value])?;
             }

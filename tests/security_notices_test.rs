@@ -126,13 +126,8 @@ impl Brum {
 
     async fn add_user(&self, name: &str, email: Option<&str>) {
         let (st, body) = post(&self.c, format!("{}/api/auth/users", self.base), Some(&self.admin),
-            json!({ "username": name, "password": DANA_PASS, "role": "user", "home_dir": self._dir.path(), "must_change_password": false })).await;
+            json!({ "username": name, "password": DANA_PASS, "role": "user", "home_dir": self._dir.path(), "must_change_password": false, "email": email })).await;
         assert_eq!(st, 200, "{body}");
-        if let Some(e) = email {
-            let t = login(&self.c, &self.base, name, DANA_PASS).await.unwrap();
-            let (st, body) = post(&self.c, format!("{}/api/auth/profile", self.base), Some(&t), json!({ "email": e })).await;
-            assert_eq!(st, 200, "{body}");
-        }
     }
 
     async fn forgot(&self, login: &str) -> (u16, Value) {
