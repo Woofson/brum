@@ -1274,6 +1274,15 @@ impl AuthManager {
         Ok(true)
     }
 
+    /// Sets or removes (None) the account's email address (#207)
+    pub fn set_user_email(&self, username: &str, email: Option<&str>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute("UPDATE users SET email = ?1 WHERE username = ?2", params![email, username])?;
+        drop(conn);
+        self.invalidate_user_cache(username);
+        Ok(())
+    }
+
     /// Whether the account must choose a new password before doing anything else (#205)
     pub fn must_change_password(&self, username: &str) -> bool {
         self.get_read_conn().ok().and_then(|conn| {

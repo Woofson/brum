@@ -56,13 +56,35 @@ What Brum does to keep this safe:
 * **Limits.** At most 3 emails per account and 10 requests per network address an hour. Wrong or old links count toward Brum's usual limit on sign-in tries.
 * Requests and resets are written to the **Activity Log**.
 
-**Which accounts can use it:** Brum's own accounts that have an email address and are not disabled. People add their own address in **Settings → Account → Profile**. Accounts of the computer (Linux or Windows) and single sign-on accounts change their password there, so they get no email.
+**Which accounts can use it:** Brum's own accounts that have an email address and are not disabled. People add their own address in **Settings → Account → Profile**; admins can set it in **Admin → Users** (the **Email** field on each account). Accounts of the computer (Linux or Windows) and single sign-on accounts change their password there, so they get no email.
 
 **Behind a reverse proxy:** the link starts with **Brum's public address** from the Email settings, so it works from outside your network too.
 
 ---
 
-## 3. Common Providers
+## 3. Security Notices
+
+When email is set up, Brum tells people by email when something important happens to their account:
+
+| What happened | Email |
+| :--- | :--- |
+| The password was changed by its owner | *Your Brum password was changed* |
+| An admin reset the password | *Your Brum password was changed* |
+| The password was reset with a link from an email | *Your Brum password was changed* |
+| Two-factor sign-in was turned off, by its owner or an admin | *Two-factor sign-in was turned off on your Brum account* |
+| New two-factor recovery codes were made | *New recovery codes for your Brum account* |
+| The email address was changed | *The email address of your Brum account was changed*, sent to the **old** address |
+
+Each one says what happened, to which account, and when, and ends with: *If this was you, there is nothing to do. If not, contact your administrator straight away.*
+
+* The notice about a changed address goes to the old address, so someone who takes over an account cannot quietly move its email elsewhere first. It does not say what the new address is.
+* Notices go to any account with an address, also accounts of this computer (Linux or Windows), since their two-factor sign-in lives in Brum.
+* They are sent in the background. If the mail server is slow or down, the change still happens straight away; the failure is written to Brum's log.
+* There is no separate switch: notices are part of email being on.
+
+---
+
+## 4. Common Providers
 
 Providers change these from time to time; their own help pages have the latest values.
 
@@ -79,7 +101,7 @@ Many providers no longer let programs sign in with your normal password once two
 
 ---
 
-## 4. Good to Know
+## 5. Good to Know
 
 ### No encryption
 

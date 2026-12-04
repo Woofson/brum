@@ -616,6 +616,13 @@ pub async fn handle_update_profile(
         // Changing the password needs the current one (#205): it has its own request now
         return Err((StatusCode::BAD_REQUEST, "Change your password with Change password, which asks for the current one.".into()));
     }
+    // The email address is checked before anything is saved (#207)
+    let new_email = payload.email.as_deref().map(str::trim).filter(|e| !e.is_empty());
+    if let Some(e) = new_email {
+        if e.len() > 254 || e.parse::<lettre::Address>().is_err() {
+            return Err((StatusCode::BAD_REQUEST, "That email address is not valid.".into()));
+        }
+    }
 
     let mut effective_avatar_url = payload.avatar_url.clone();
 
@@ -644,14 +651,18 @@ pub async fn handle_update_profile(
         }
     }
 
+    let before = state.auth.get_user_by_username(&username).ok().flatten();
     let _ = state.auth.update_user_profile(
         &username,
         payload.nickname.as_deref(),
         payload.full_name.as_deref(),
         payload.bio.as_deref(),
-        payload.email.as_deref(),
+        new_email,
         effective_avatar_url.as_deref(),
     ).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to update profile: {}", e)))?;
+    if let Some(before) = before {
+        crate::server::email::notify_email_changed(&state, &before, new_email);
+    }
 
     Ok(Json(serde_json::json!({
         "success": true,
@@ -679,6 +690,9 @@ pub struct UpdateUserRbacRequest {
     pub blocked_plugins: Option<Vec<String>>,
     #[serde(default)]
     pub is_disabled: Option<bool>,
+    /// The account's email address (#207); left out keeps it, "" removes it
+    #[serde(default)]
+    pub email: Option<String>,
 }
 
 async fn handle_update_user_rbac_inner(
@@ -720,6 +734,13 @@ async fn handle_update_user_rbac_inner(
         }
     });
 
+    // Checked before anything is saved, so a bad address changes nothing
+    if let Some(e) = payload.email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+        if e.len() > 254 || e.parse::<lettre::Address>().is_err() {
+            return Err((StatusCode::BAD_REQUEST, "That email address is not valid.".into()));
+        }
+    }
+
     let updated = state.auth.update_user_rbac(
         &username,
         &payload.role,
@@ -733,6 +754,17 @@ async fn handle_update_user_rbac_inner(
         shell_opt,
     )
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to update user RBAC: {}", e)))?;
+
+    // The email address, which "forgot password" and security notices use (#207)
+    if let Some(raw) = payload.email.as_deref() {
+        let new_email = Some(raw.trim()).filter(|e| !e.is_empty());
+        let before = state.auth.get_user_by_username(&username).ok().flatten();
+        if let Some(before) = before.filter(|b| b.email.as_deref().map(str::trim).filter(|e| !e.is_empty()) != new_email) {
+            state.auth.set_user_email(&username, new_email).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not save the email address: {e}")))?;
+            crate::tools::activity::record(&claims.sub, "email address changed", &username, "", true);
+            crate::server::email::notify_email_changed(&state, &before, new_email);
+        }
+    }
 
     Ok(Json(serde_json::json!({ "success": updated })))
 }
@@ -1414,6 +1446,7 @@ async fn handle_change_own_password_inner(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to update password: {e}")))?;
     state.auth.set_must_change_password(&user.username, false).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     state.rate_limiter.reset(&account_guard_key(&user.username));
+    crate::server::email::notify(&state, &user, crate::server::email::Notice::PasswordChanged, None);
     // The first-login note goes once the built-in admin has a password of its own
     if user.username.eq_ignore_ascii_case(&state.config.auth.default_admin_user) {
         crate::logging::cleanup_initial_admin_credentials(state.auth.db_path());
@@ -1492,6 +1525,7 @@ async fn handle_reset_user_password_inner(
     state.auth.set_must_change_password(&user.username, payload.must_change.unwrap_or(true))
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     state.rate_limiter.reset(&account_guard_key(&user.username));
+    crate::server::email::notify(&state, &user, crate::server::email::Notice::PasswordResetByAdmin, None);
     let mut body = serde_json::json!({ "success": true, "message": "Password reset. All of this user's current logins have ended." });
     if generated {
         body["password"] = serde_json::Value::String(password);

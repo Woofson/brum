@@ -267,6 +267,7 @@ pub async fn handle_two_factor_disable(State(state): State<AppState>, headers: H
     state.auth.disable_two_factor(&user.username).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     state.auth.forget_devices(&user.username, None);
     crate::tools::activity::record(&user.username, "two-factor authentication turned off", "", "", true);
+    crate::server::email::notify(&state, &user, crate::server::email::Notice::TwoFactorOff, None);
     Ok(Json(json!({ "enabled": false })))
 }
 
@@ -280,6 +281,7 @@ pub async fn handle_two_factor_recovery_codes(State(state): State<AppState>, hea
     check_code_guarded(&state, &user.username, &payload.code, "new recovery codes")?;
     let codes = state.auth.renew_recovery_codes(&user.username).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     crate::tools::activity::record(&user.username, "new two-factor recovery codes", "", "the old ones no longer work", true);
+    crate::server::email::notify(&state, &user, crate::server::email::Notice::RecoveryCodesRenewed, None);
     Ok(Json(json!({ "recovery_codes": codes })))
 }
 
@@ -353,6 +355,7 @@ pub async fn handle_reset_user_two_factor(State(state): State<AppState>, headers
     }
     state.auth.reset_two_factor(&username).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     crate::tools::activity::record(&claims.sub, "two-factor authentication reset", &username, "their logins ended", true);
+    crate::server::email::notify_by_name(&state, &username, crate::server::email::Notice::TwoFactorResetByAdmin);
     let again = if state.auth.session_rules().requires_2fa(
         &state.auth.get_user_by_username(&username).ok().flatten().map(|u| u.role).unwrap_or_default(),
     ) { " They set it up again at their next sign-in." } else { "" };

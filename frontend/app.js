@@ -3501,16 +3501,13 @@ async function checkAuthAndLoad() {
     setTimeout(() => showToast('Successfully signed in via SSO', 'success'), 300);
   } else if (urlError) {
     window.history.replaceState({}, document.title, window.location.pathname);
-    setTimeout(() => showToast('Successfully signed in via SSO', 'success'), 300);
-  } else if (urlError) {
-    window.history.replaceState({}, document.title, window.location.pathname);
     setTimeout(() => {
       const errEl = document.getElementById('login-error');
       if (errEl) {
         errEl.style.display = 'block';
-        errEl.textContent = `SSO Sign-in Failed: ${decodeURIComponent(urlError)}`;
+        errEl.textContent = `SSO Sign-in Failed: ${urlError}`;
       }
-      showToast(`SSO Sign-in Failed: ${decodeURIComponent(urlError)}`, 'error');
+      showToast(`SSO Sign-in Failed: ${urlError}`, 'error');
     }, 200);
   }
 
@@ -11585,6 +11582,10 @@ async function loadUsersTable() {
                   </select>
                 </div>
                 <div>
+                  <label style="display: block; font-size: 10px; font-weight: 700; color: var(--text-dim); text-transform: uppercase; margin-bottom: 4px; letter-spacing: 0.5px;" for="user-email-${safeUname}" title="Used for forgot password and security notices">Email</label>
+                  <input type="email" id="user-email-${safeUname}" class="pane-quick-filter" value="${escapeHtml(u.email || '')}" style="width: 100%; height: 28px; padding: 4px 8px; font-size: 11px;" placeholder="name@example.com" autocomplete="off">
+                </div>
+                <div>
                   <label style="display: block; font-size: 10px; font-weight: 700; color: var(--text-dim); text-transform: uppercase; margin-bottom: 4px; letter-spacing: 0.5px;">Home folder</label>
                   <input type="text" id="user-home-${safeUname}" class="pane-quick-filter" value="${escapeHtml(u.home_dir || '/')}" style="width: 100%; height: 28px; padding: 4px 8px; font-size: 11px;" placeholder="/home/username">
                 </div>
@@ -11703,6 +11704,7 @@ async function saveUserRbac(username) {
   const homeInput = document.getElementById(`user-home-${username}`);
   const shellInput = document.getElementById(`user-shell-${username}`);
   const disabledCb = document.getElementById(`user-disabled-${username}`);
+  const emailInput = document.getElementById(`user-email-${username}`);
   const role = roleSelect?.value || 'user';
   const home_dir = homeInput?.value || '/';
   const shell = shellInput ? (shellInput.value.trim() || '') : null;
@@ -11745,7 +11747,8 @@ async function saveUserRbac(username) {
         can_install_plugins: can_install_plugins,
         allowed_plugins: allowed_plugins.length > 0 ? allowed_plugins : ['*'],
         blocked_plugins: blocked_plugins,
-        is_disabled: is_disabled
+        is_disabled: is_disabled,
+        ...(emailInput ? { email: emailInput.value.trim() } : {})
       })
     });
 

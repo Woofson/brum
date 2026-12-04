@@ -1,5 +1,5 @@
-//! Email (#207): the mail server Brum sends from, a test email for admins, and
-//! "forgot password" links for Brum's own accounts.
+//! Email (#207): the mail server Brum sends from, a test email for admins,
+//! "forgot password" links for Brum's own accounts, and security notices.
 //!
 //! The settings live in Server Settings like the others, but take effect as soon as they are
 //! saved: each email reads what is saved at that moment.
@@ -152,6 +152,91 @@ pub async fn handle_test_email(State(state): State<AppState>, headers: HeaderMap
     crate::tools::activity::record(&claims.sub, "test email sent", &to, "", true);
     tracing::info!("{} sent a test email", claims.sub);
     Ok(Json(json!({ "success": true, "message": format!("Test email sent to {}", to) })))
+}
+
+// ---------------- Security notices ----------------
+
+/// What happened to an account, for a security notice
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Notice {
+    PasswordChanged,
+    PasswordResetByAdmin,
+    PasswordResetByLink,
+    TwoFactorOff,
+    TwoFactorResetByAdmin,
+    RecoveryCodesRenewed,
+    /// Sent to the old address
+    EmailChanged,
+}
+
+impl Notice {
+    fn subject(self) -> &'static str {
+        match self {
+            Notice::PasswordChanged | Notice::PasswordResetByAdmin | Notice::PasswordResetByLink => "Your Brum password was changed",
+            Notice::TwoFactorOff | Notice::TwoFactorResetByAdmin => "Two-factor sign-in was turned off on your Brum account",
+            Notice::RecoveryCodesRenewed => "New recovery codes for your Brum account",
+            Notice::EmailChanged => "The email address of your Brum account was changed",
+        }
+    }
+    fn what(self) -> &'static str {
+        match self {
+            Notice::PasswordChanged => "The password was changed",
+            Notice::PasswordResetByAdmin => "An administrator reset the password",
+            Notice::PasswordResetByLink => "The password was reset with a link from an email",
+            Notice::TwoFactorOff => "Two-factor sign-in was turned off",
+            Notice::TwoFactorResetByAdmin => "An administrator turned two-factor sign-in off",
+            Notice::RecoveryCodesRenewed => "New two-factor recovery codes were made; the old ones no longer work",
+            Notice::EmailChanged => "The email address was changed; emails from Brum now go to the new address",
+        }
+    }
+}
+
+fn notice_lines(s: &EmailConfig, user: &crate::auth::User, notice: Notice) -> Vec<String> {
+    let name = user.full_name.clone().or(user.nickname.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| user.username.clone());
+    let mut lines = vec![
+        format!("Hello {},", name),
+        format!("{} on your Brum account ({}).", notice.what(), user.username),
+        format!("Time: {}", chrono::Local::now().format("%Y-%m-%d %H:%M (UTC%:z)")),
+    ];
+    if !s.public_url.trim().is_empty() {
+        lines.push(format!("Brum: {}", base_url(s)));
+    }
+    lines.push("If this was you, there is nothing to do. If not, contact your administrator straight away.".into());
+    lines
+}
+
+/// Emails a security notice to the account's address (or `to`, for a changed address) in the
+/// background, when email is set up and there is an address. Never holds up the change itself.
+pub fn notify(state: &AppState, user: &crate::auth::User, notice: Notice, to: Option<&str>) {
+    let s = current(state);
+    if !s.enabled || s.host.trim().is_empty() || s.from_address.trim().is_empty() {
+        return;
+    }
+    let Some(to) = to.map(str::to_string).or_else(|| user.email.clone()).map(|t| t.trim().to_string()).filter(|t| t.contains('@')) else { return };
+    let lines = notice_lines(&s, user, notice);
+    let username = user.username.clone();
+    tokio::spawn(async move {
+        match send_mail(&s, &to, notice.subject(), &lines, None).await {
+            Ok(()) => tracing::info!(username = %username, "Security notice sent: {:?}", notice),
+            Err(e) => tracing::warn!(username = %username, "Could not send the security notice ({:?}): {}", notice, e),
+        }
+    });
+}
+
+/// Same as `notify`, by account name (after the change, so the newest details are used)
+pub fn notify_by_name(state: &AppState, username: &str, notice: Notice) {
+    if let Some(user) = state.auth.get_user_by_username(username).ok().flatten() {
+        notify(state, &user, notice, None);
+    }
+}
+
+/// A changed address: the old one hears about it. Addresses are compared without case and spaces.
+pub fn notify_email_changed(state: &AppState, before: &crate::auth::User, new_email: Option<&str>) {
+    let norm = |e: Option<&str>| e.map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty());
+    let old = norm(before.email.as_deref());
+    if old.is_some() && old != norm(new_email) {
+        notify(state, before, Notice::EmailChanged, before.email.as_deref());
+    }
 }
 
 // ---------------- Forgot password ----------------
@@ -328,6 +413,7 @@ pub async fn handle_reset_password(
     state.auth.set_must_change_password(&user.username, false).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     state.rate_limiter.reset(&crate::server::auth_handlers::account_guard_key(&user.username));
     crate::tools::activity::record(&user.username, "password reset by email", &ip, "", true);
+    notify(&state, &user, Notice::PasswordResetByLink, None);
     tracing::info!(username = %user.username, client_ip = %ip, "Password reset with an email link");
     Ok(Json(json!({ "success": true, "username": user.username, "message": "Password saved. Sign in with your new password." })))
 }
