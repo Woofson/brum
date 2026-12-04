@@ -1,4 +1,7 @@
-//! Brum serving HTTPS itself (#210 phase 1). The certificates are test-only (tests/fixtures/tls).
+//! Brum serving HTTPS itself (#210 phase 1). The certificates are made while the tests run.
+
+#[path = "support/test_certs.rs"]
+mod test_certs;
 
 use brum::config::AppConfig;
 use brum::start_background_server;
@@ -11,7 +14,7 @@ use tempfile::tempdir;
 const ADMIN_PASS: &str = "AdminSecretPass123!";
 
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tls").join(name)
+    test_certs::test_certificate(name)
 }
 
 fn config_in(dir: &Path, cert: &str, key: &str) -> AppConfig {

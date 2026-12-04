@@ -669,6 +669,10 @@ where
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/test_certs.rs"]
+mod test_certs;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -713,7 +717,9 @@ mod tests {
 
     #[test]
     fn saved_settings_are_checked() {
-        let f = |n: &str| format!("{}/tests/fixtures/tls/{}", env!("CARGO_MANIFEST_DIR"), n);
+        let dir = tempfile::tempdir().unwrap();
+        super::test_certs::write_test_certificates(dir.path());
+        let f = |n: &str| dir.path().join(n).to_string_lossy().to_string();
         assert!(check_files("", "").is_err());
         assert!(check_files(&f("a-cert.pem"), &f("a-key.pem")).is_ok());
         assert!(check_files(&f("a-cert.pem"), "").unwrap_err().contains("both"));
@@ -761,9 +767,10 @@ mod tests {
 
     #[test]
     fn expiry_is_read_from_certificates() {
-        let f = format!("{}/tests/fixtures/tls/a-cert.pem", env!("CARGO_MANIFEST_DIR"));
-        let t = not_after(&first_certificate(Path::new(&f)).unwrap()).unwrap();
-        // The test certificates last 100 years from 2026
+        let dir = tempfile::tempdir().unwrap();
+        super::test_certs::write_test_certificates(dir.path());
+        let t = not_after(&first_certificate(&dir.path().join("a-cert.pem")).unwrap()).unwrap();
+        // The test certificates last until 2126
         assert!(t > 4_000_000_000, "{t}");
         assert_eq!(der_time(0x17, b"491231235959Z"), Some(2524607999));
         assert_eq!(der_time(0x17, b"500101000000Z"), Some(-631152000));
