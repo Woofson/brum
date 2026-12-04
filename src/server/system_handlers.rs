@@ -791,8 +791,8 @@ async fn handle_save_config_file_inner(
     })?;
     // HTTPS certificate files (#210) must work, or Brum would not start next time. Environment
     // variables win over the file, so they are not checked here.
-    if std::env::var_os("BRUM_TLS_CERT").is_none() && std::env::var_os("BRUM_TLS_KEY").is_none() {
-        crate::server::tls::check_files(&parsed.server.tls_cert, &parsed.server.tls_key)
+    if ["BRUM_TLS_CERT", "BRUM_TLS_KEY", "BRUM_HTTPS"].iter().all(|v| std::env::var_os(v).is_none()) {
+        crate::server::tls::check_settings(&parsed)
             .map_err(|e| (StatusCode::BAD_REQUEST, format!("Not saved: {e}")))?;
     }
 

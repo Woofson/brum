@@ -186,13 +186,27 @@ pub async fn handle_save_server_settings(State(state): State<AppState>, headers:
     // Brum must still be able to start with everything together
     let next = next_start(file.as_ref(), &saved_now).map_err(|e| (StatusCode::BAD_REQUEST, format!("These settings do not fit together: {e}")))?;
 
-    // A new address or port must be one Brum can listen on, and is tried out after the restart
+    // HTTPS certificate files must work, or Brum would not start (#210)
+    if writes.iter().any(|(k, _)| k.starts_with("server.https") || k.starts_with("server.tls_")) && saved::env_override("server.https").is_none() {
+        crate::server::tls::check_settings(&next).map_err(|e| (StatusCode::BAD_REQUEST, format!("server.https cannot work: {e}.")))?;
+    }
+
+    // A new address, port or HTTPS setup must be one Brum can use, and is tried out after the restart
     let running = (state.config.server.host.as_str(), state.config.server.port);
-    let network_change = (next.server.host != running.0 || next.server.port != running.1)
-        && writes.iter().any(|(k, _)| NETWORK_KEYS.contains(&k.as_str()));
-    if network_change {
+    let https_change = next.server.https != state.config.server.https
+        || next.server.tls_cert != state.config.server.tls_cert
+        || next.server.tls_key != state.config.server.tls_key;
+    // The address and port only count as changed when they were saved now: the running values
+    // may come from environment variables, which the next start uses again
+    let address_written = writes.iter().any(|(k, _)| k == "server.host" || k == "server.port");
+    let address_change = address_written && (next.server.host != running.0 || next.server.port != running.1);
+    let https_written = writes.iter().any(|(k, _)| k == "server.https" || k.starts_with("server.tls_"));
+    let network_change = address_change || (https_written && https_change);
+    if address_change {
         can_listen(&next.server.host, next.server.port, running.1).map_err(|e| (StatusCode::BAD_REQUEST, format!("The new address cannot work: {e}.")))?;
     }
+    let (next_host, next_port) = if address_change { (next.server.host.clone(), next.server.port) } else { (running.0.to_string(), running.1) };
+    let next_https = crate::server::tls::Mode::of(&next).map(|m| m != crate::server::tls::Mode::Off).unwrap_or(false) && !next.server.standalone;
     if network_change {
         let keys: Vec<&str> = writes.iter().map(|(k, _)| k.as_str()).filter(|k| NETWORK_KEYS.contains(k)).collect();
         note_network_change(&state, &keys, &claims.sub);
@@ -212,7 +226,7 @@ pub async fn handle_save_server_settings(State(state): State<AppState>, headers:
         "success": true,
         "saved": writes.len(),
         "restart_needed": restart_needed,
-        "network_change": network_change.then(|| json!({ "host": next.server.host, "port": next.server.port, "seconds": TRIAL_SECONDS })),
+        "network_change": network_change.then(|| json!({ "host": next_host, "port": next_port, "seconds": TRIAL_SECONDS, "https": next_https })),
         "message": if restart_needed { "Saved. The changes take effect when Brum restarts." } else { "Saved. Already in use." },
     })))
 }
@@ -229,8 +243,8 @@ pub const TRIAL_SECONDS: i64 = 120;
 /// A trial saved longer ago than this when Brum starts was not tried at once (Brum was restarted
 /// some other way, much later): the change is simply kept
 const TRIAL_FRESH_SECONDS: i64 = 15 * 60;
-/// The settings that can lock everyone out
-const NETWORK_KEYS: &[&str] = &["server.host", "server.port"];
+/// The settings that can lock everyone out: the address, the port and HTTPS (#210)
+const NETWORK_KEYS: &[&str] = &["server.host", "server.port", "server.https", "server.tls_cert", "server.tls_key"];
 
 #[derive(Serialize, Deserialize, Default)]
 struct Trial {
@@ -323,6 +337,109 @@ pub async fn handle_keep_network_settings(State(state): State<AppState>, headers
     state.auth.delete_server_setting(TRIAL_KEY).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     crate::tools::activity::record(&claims.sub, "server settings kept", &NETWORK_KEYS.join(", "), "", true);
     Ok(Json(json!({ "success": true, "message": "The new address and port are kept." })))
+}
+
+// ---------------------------------------------------------------------------------------------
+// HTTPS status (#210 phase 2): what Brum serves now, the certificate's fingerprint and expiry,
+// and making a new certificate of Brum's own.
+
+type Serving = Option<axum::Extension<crate::server::tls::Serving>>;
+
+/// The running configuration with the HTTPS choices Brum starts with next time. Paths and the
+/// rest stay as running: they may come from environment variables, which the next start uses again.
+fn https_next(state: &AppState) -> AppConfig {
+    let file = ConfigManager::read_config_file_table(state.config.server.config_file.as_deref());
+    let mut c = (*state.config).clone();
+    if let Ok(next) = next_start(file.as_ref(), &state.auth.saved_config_settings()) {
+        if saved::env_override("server.https").is_none() {
+            c.server.https = next.server.https;
+        }
+        c.server.tls_names = next.server.tls_names;
+        c.server.server_name = next.server.server_name;
+    }
+    c
+}
+
+pub async fn handle_https_status(State(state): State<AppState>, serving: Serving, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    require_admin(&extract_claims_or_local(&state, &headers)?)?;
+    Ok(Json(https_status(&state, serving.as_ref().map(|s| &s.0 .0), &headers)))
+}
+
+fn https_status(state: &AppState, serving: Option<&std::sync::Arc<crate::server::tls::Tls>>, headers: &HeaderMap) -> Value {
+    use crate::server::tls;
+    let next = https_next(&state);
+    let over_tls = tls::request_came_over_tls(headers);
+    let via_proxy = !over_tls && crate::server::auth_handlers::is_request_secure(headers);
+    let mut out = json!({
+        "serving": serving.is_some(),
+        "this_page_https": over_tls || via_proxy,
+        "via_proxy": via_proxy,
+        "standalone": state.config.server.standalone,
+    });
+    if let Some(tls_now) = serving {
+        out["mode"] = json!(tls_now.mode());
+        out["cert_path"] = json!(tls_now.cert_path().display().to_string());
+        if let Some(der) = tls_now.served_certificate() {
+            out["fingerprint"] = json!(tls::fingerprint(&der));
+            out["expires_at"] = json!(tls::not_after(&der));
+        }
+    } else {
+        out["mode"] = json!("off");
+    }
+    // Brum's own certificate: which names it covers, and which of this machine's are missing
+    if let Some(info) = tls::self_signed_info(&next) {
+        let wanted = tls::wanted_names(&next);
+        let missing: Vec<&String> = wanted.iter().filter(|n| !info.names.contains(n)).collect();
+        out["self_signed"] = json!({ "names": info.names, "made_at": info.made_at, "expires_at": info.expires_at, "missing": missing });
+    }
+    out
+}
+
+/// Makes a new certificate of Brum's own, for this machine's names and addresses as they are now.
+/// When Brum serves it already, the new one is used at once.
+pub async fn handle_https_new_certificate(State(state): State<AppState>, serving: Serving, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    use crate::server::tls;
+    let claims = extract_claims_or_local(&state, &headers)?;
+    require_admin(&claims)?;
+    let next = https_next(&state);
+    let serving = serving.map(|s| s.0 .0);
+    let running_own = serving.as_ref().is_some_and(|t| t.mode() == tls::Mode::SelfSigned);
+    if !running_own && tls::Mode::of(&next).ok() != Some(tls::Mode::SelfSigned) {
+        return Err((StatusCode::BAD_REQUEST, "Brum makes its own certificate only when HTTPS is set to use it.".into()));
+    }
+    let next_for_names = next.clone();
+    let info = tokio::task::spawn_blocking(move || tls::make_self_signed(&next_for_names))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if let Some(t) = serving.as_ref().filter(|_| running_own) {
+        t.reload_now().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
+    crate::tools::activity::record(&claims.sub, "https certificate made", "", &info.names.join(", "), true);
+    let mut out = https_status(&state, serving.as_ref(), &headers);
+    out["message"] = json!(if running_own {
+        "A new certificate is in use. Browsers and devices that trusted the old one ask again."
+    } else {
+        "A new certificate is ready; Brum uses it after the restart."
+    });
+    Ok(Json(out))
+}
+
+/// The certificate Brum serves, for devices that want to trust it. Not secret: every browser
+/// gets it when it connects.
+pub async fn handle_https_certificate_download(serving: Serving) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    let pem = serving.and_then(|s| s.0 .0.served_certificate_pem()).ok_or((StatusCode::NOT_FOUND, "Brum does not serve HTTPS right now.".to_string()))?;
+    let host = crate::server::system_handlers::get_system_hostname();
+    let safe: String = host.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let name = format!("brum-{}.crt", if safe.is_empty() { "certificate".into() } else { safe.to_lowercase() });
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "application/x-x509-ca-cert".to_string()),
+            (axum::http::header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+        ],
+        pem,
+    ).into_response())
 }
 
 /// For the page at start-up: whether an admin should be asked to keep a new address

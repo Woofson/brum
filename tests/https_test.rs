@@ -27,6 +27,7 @@ fn config_in(dir: &Path, cert: &str, key: &str) -> AppConfig {
     // Copies, so the renewal test can replace them
     std::fs::copy(fixture(cert), dir.join("cert.pem")).unwrap();
     std::fs::copy(fixture(key), dir.join("key.pem")).unwrap();
+    config.server.https = "certificate".to_string();
     config.server.tls_cert = dir.join("cert.pem").to_string_lossy().to_string();
     config.server.tls_key = dir.join("key.pem").to_string_lossy().to_string();
     config
@@ -130,4 +131,110 @@ async fn a_wrong_key_stops_the_start() {
     config.server.tls_key.clear();
     let err = start_background_server(config).await.err().expect("refused");
     assert!(err.to_string().contains("both"), "{err}");
+}
+
+fn lenient_client() -> reqwest::Client {
+    // Brum's own certificate is not trusted by anyone yet; the test compares fingerprints instead
+    reqwest::Client::builder().danger_accept_invalid_certs(true).tls_info(true).build().unwrap()
+}
+
+async fn admin_login(c: &reqwest::Client, base: &str) -> String {
+    let body: serde_json::Value = c.post(format!("{base}/api/auth/login"))
+        .json(&json!({ "username": "admin", "password": ADMIN_PASS })).send().await.unwrap().json().await.unwrap();
+    body["token"].as_str().unwrap().to_string()
+}
+
+fn fingerprint_of(der: &[u8]) -> String {
+    brum::server::tls::fingerprint(der)
+}
+
+#[tokio::test]
+async fn brums_own_certificate() {
+    let dir = tempdir().unwrap();
+    let mut config = config_in(dir.path(), "a-cert.pem", "a-key.pem");
+    config.server.https = "self-signed".into();
+    config.server.tls_cert.clear();
+    config.server.tls_key.clear();
+    let (port, _) = start_background_server(config).await.expect("starts with its own certificate");
+    let base = format!("https://127.0.0.1:{port}");
+    let c = lenient_client();
+
+    let resp = c.get(format!("{base}/api/health")).send().await.unwrap();
+    let served = resp.extensions().get::<reqwest::tls::TlsInfo>().and_then(|t| t.peer_certificate()).unwrap().to_vec();
+    assert!(dir.path().join("brum-https-cert.pem").exists() && dir.path().join("brum-https-key.pem").exists());
+
+    let token = admin_login(&c, &base).await;
+    let status: serde_json::Value = c.get(format!("{base}/api/admin/https")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+    assert_eq!(status["serving"], true);
+    assert_eq!(status["mode"], "self-signed");
+    assert_eq!(status["this_page_https"], true);
+    assert_eq!(status["fingerprint"], fingerprint_of(&served));
+    assert!(status["self_signed"]["names"].as_array().unwrap().iter().any(|n| n == "127.0.0.1"));
+    assert_eq!(status["self_signed"]["missing"], json!([]));
+
+    // Anyone may download it (every browser gets it anyway); it is the one served
+    let pem = c.get(format!("{base}/api/public/https-certificate")).send().await.unwrap().text().await.unwrap();
+    assert!(pem.starts_with("-----BEGIN CERTIFICATE-----"));
+    let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    assert_eq!(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).unwrap(), served);
+
+    // Regular users cannot see or change it
+    c.post(format!("{base}/api/auth/users")).bearer_auth(&token)
+        .json(&json!({ "username": "bob", "password": "BobsPassword123!", "role": "user", "must_change_password": false })).send().await.unwrap();
+    let bob: serde_json::Value = c.post(format!("{base}/api/auth/login")).json(&json!({ "username": "bob", "password": "BobsPassword123!" })).send().await.unwrap().json().await.unwrap();
+    let bob = bob["token"].as_str().unwrap();
+    assert_eq!(c.get(format!("{base}/api/admin/https")).bearer_auth(bob).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(c.post(format!("{base}/api/admin/https/new-certificate")).bearer_auth(bob).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    // A new certificate is used at once
+    let made: serde_json::Value = c.post(format!("{base}/api/admin/https/new-certificate")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+    assert_ne!(made["fingerprint"], status["fingerprint"]);
+    let fresh = lenient_client().get(format!("{base}/api/health")).send().await.unwrap();
+    let now = fresh.extensions().get::<reqwest::tls::TlsInfo>().and_then(|t| t.peer_certificate()).unwrap().to_vec();
+    assert_eq!(made["fingerprint"], fingerprint_of(&now));
+}
+
+#[tokio::test]
+async fn server_settings_refuse_https_that_cannot_work() {
+    let dir = tempdir().unwrap();
+    let mut config = config_in(dir.path(), "a-cert.pem", "a-key.pem");
+    config.server.https = "off".into();
+    let (port, _) = start_background_server(config).await.unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let c = reqwest::Client::new();
+    let token = admin_login(&c, &base).await;
+    // With HTTPS off, a client cannot claim it came over https either
+    let forged = c.post(format!("{base}/api/auth/login")).header("x-brum-served-tls", "1")
+        .json(&json!({ "username": "admin", "password": ADMIN_PASS })).send().await.unwrap();
+    assert!(!login_cookie(&forged).contains("Secure"));
+    let status: serde_json::Value = c.get(format!("{base}/api/admin/https")).bearer_auth(&token).send().await.unwrap().json().await.unwrap();
+    assert_eq!(status["serving"], false);
+    assert_eq!(status["mode"], "off");
+    assert_eq!(c.get(format!("{base}/api/public/https-certificate")).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+
+    let save = |changes: serde_json::Value| {
+        let c = c.clone();
+        let (base, token) = (base.clone(), token.clone());
+        async move { c.post(format!("{base}/api/admin/server-settings")).bearer_auth(&token).json(&json!({ "changes": changes })).send().await.unwrap() }
+    };
+    let refused = save(json!({ "server.https": "certificate", "server.tls_cert": "/nowhere/cert.pem", "server.tls_key": "/nowhere/key.pem" })).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert!(refused.text().await.unwrap().contains("Cannot read the certificate"));
+    let wrong_pair = save(json!({ "server.https": "certificate", "server.tls_cert": fixture("a-cert.pem"), "server.tls_key": fixture("b-key.pem") })).await;
+    assert_eq!(wrong_pair.status(), StatusCode::BAD_REQUEST);
+
+    // Brum's own certificate always works; the change is tried out after the restart
+    let ok = save(json!({ "server.https": "self-signed" })).await;
+    let status = ok.status();
+    let ok_text = ok.text().await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{ok_text}");
+    let ok: serde_json::Value = serde_json::from_str(&ok_text).unwrap();
+    let body = ok;
+    assert_eq!(body["restart_needed"], true);
+    assert_eq!(body["network_change"]["https"], true);
+
+    // Making the certificate ahead of the restart is allowed now
+    let made = c.post(format!("{base}/api/admin/https/new-certificate")).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(made.status(), StatusCode::OK);
+    assert!(made.json::<serde_json::Value>().await.unwrap()["message"].as_str().unwrap().contains("after the restart"));
 }

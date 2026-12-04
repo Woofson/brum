@@ -79,7 +79,6 @@ Some settings cannot be changed in the page, on purpose:
 | `[server]` `allow_web_config_edit` | It decides whether settings may be changed in the page at all (see below) |
 | `[server]` `jwt_secret`, `jwt_secret_file` | The shared Fleet signing key; kept out of the database |
 | `[server]` `enable_auth` | Switching logins off from a web page is too easy to do by mistake |
-| `[server]` `tls_cert`, `tls_key`, `hsts` | A wrong certificate stops Brum from starting; see [HTTPS](#https) |
 | `[auth]` `default_admin_user`, `default_admin_pass` | They only matter the very first time Brum starts |
 | `[terminal]` `default_shell`, `user_shells`; `[proton]` `cli_path`; `[rclone]` `cli_path` | They name programs to run |
 | `[plugins]` `directory`, `user_directory` | They decide where Chewtoys are loaded from |
@@ -544,29 +543,55 @@ When you log in from the web page, Brum keeps the login only in a protected cook
 
 ## HTTPS
 
-Brum can serve HTTPS by itself, so passwords, login cookies and files travel encrypted on your network without a reverse proxy. It is off until you give Brum a certificate. Browsers also allow more over HTTPS from other devices: installing Brum as an app, the clipboard and more.
+Brum can serve HTTPS by itself, so passwords, login cookies and files travel encrypted on your network without a reverse proxy. It is off by default. Browsers also allow more over HTTPS from other devices: installing Brum as an app, the clipboard and more.
 
-Give Brum a certificate and its private key, both as PEM files, in `config.toml`:
+Turn it on in **Admin Control Panel → Server Settings → HTTPS**, then restart Brum:
 
-```toml
-[server]
-tls_cert = "/etc/brum/tls/fullchain.pem"   # the certificate, with its chain
-tls_key = "/etc/brum/tls/privkey.pem"      # its private key
-# hsts = false                             # see below
-```
+| Choice | What it means |
+|---|---|
+| **Off (plain http)** | The default. |
+| **On, with Brum's own certificate** | Brum makes a certificate for this machine and keeps it next to its database (`brum-https-cert.pem`, `brum-https-key.pem`). It works at once, but each browser warns the first time, because nobody vouches for it yet. Compare the fingerprint, continue, or trust it once on the device (see below). |
+| **On, with my certificate files** | Your own certificate and its private key, as PEM files: from Let's Encrypt (certbot, acme.sh), `tailscale cert`, or your own certificate authority. Browsers do not warn. |
 
-or as environment variables `BRUM_TLS_CERT` and `BRUM_TLS_KEY` (handy in Docker). Then restart Brum. Certificates can come from Let's Encrypt (certbot, acme.sh), from `tailscale cert`, or from your own certificate authority.
+**Trying it out safely**: after the restart, open Brum at its https address and press **Keep it** within two minutes. If nobody does, for example because the browser cannot reach Brum any more, Brum goes back to how it was and restarts, as with a new address or port.
+
+The **status** at the top of the HTTPS section shows whether Brum serves HTTPS (or a reverse proxy does), until when the certificate is valid, and its **fingerprint**: a long code to compare with what the browser shows (click the padlock or the warning, then the certificate details). With Brum's own certificate it also lists the names and addresses it covers, warns when this machine has new ones it does not cover, and has **Make a new certificate** and **Download the certificate**.
 
 * **Same port**: Brum answers HTTPS on its usual port (3140), so the address becomes `https://machine:3140`.
 * **Plain http** from other devices is sent on to the same address with `https://`. From the machine itself, `http://localhost` keeps working, for local tools and Docker health checks; browsers treat `localhost` as secure already.
-* **Renewals** are picked up within a minute, without a restart. If the new files do not fit together yet (for example the certificate is renewed a moment before its key), Brum keeps the previous certificate until they do.
-* **Problems stop the start**: a missing or unreadable file, a file that is not PEM, or a key that does not belong to the certificate. The log says which. Brum never falls back to plain http quietly when HTTPS was asked for. The `config.toml` editor in Brum refuses to save certificate settings that would not work.
-* **Keep the key private**: on Linux and macOS Brum warns when every account on the machine can read the key file. Use `chmod 600` (or `640` with a group for Brum's account).
-* **HSTS** (`hsts = true` or `BRUM_HSTS=true`, off by default) tells browsers to use only https for this address for a year. Turn it on only once HTTPS works well: browsers then refuse plain http to this name even if you turn HTTPS off again.
+* **Brum's own certificate** covers this machine's name (also with `.local`), `localhost`, and its IPv4 addresses on your home network and VPNs (Tailscale, NetBird, WireGuard). Add other names or addresses under **Extra names for Brum's own certificate**, then press **Make a new certificate**. It lasts 825 days (the longest Apple devices accept) and is renewed by itself at a start in its last 30 days. A new certificate has a new fingerprint, so devices that trusted the old one ask again.
+* **Your own files**: renewals are picked up within a minute, without a restart. If the new files do not fit together yet (for example the certificate is renewed a moment before its key), Brum keeps the previous certificate until they do. Server Settings and the `config.toml` editor refuse files that cannot be used.
+* **Problems stop the start**: a missing or unreadable file, a file that is not PEM, or a key that does not belong to the certificate. The log says which. Brum never falls back to plain http quietly when HTTPS was asked for. To get back in, start Brum once with the environment variable `BRUM_HTTPS=off`.
+* **Keep the key private**: Brum's own key is readable only by Brum's account. For your own key, Brum warns on Linux and macOS when every account on the machine can read it: use `chmod 600` (or `640` with a group for Brum's account).
+* **Tell browsers to always use https** (HSTS, off by default): browsers then refuse plain http to this address for a year, even if you turn HTTPS off again. Turn it on only once HTTPS works well, and not with Brum's own certificate.
 * **Desktop mode** (`brum -s`) stays on `http://localhost` and ignores these settings.
 * **Behind a reverse proxy**: nothing changes while Brum's own HTTPS is off. If you turn it on, let the proxy connect to Brum with `https://`, or the proxy gets the redirect to https.
-* **Fleet**: on the other Fleet machines, change this machine's address to `https://`. Its certificate must be one they trust (Let's Encrypt or `tailscale cert`, for example).
+* **Fleet**: on the other Fleet machines, change this machine's address to `https://`. For now its certificate must be one they trust (Let's Encrypt or `tailscale cert`, for example); Brum's own certificate between Fleet machines comes later.
 
+### In `config.toml` or the environment
+
+```toml
+[server]
+https = "certificate"                      # "off", "self-signed" or "certificate"
+tls_cert = "/etc/brum/tls/fullchain.pem"   # with "certificate": the certificate, with its chain
+tls_key = "/etc/brum/tls/privkey.pem"      # its private key
+# tls_names = ["files.home.arpa"]          # extra names for Brum's own certificate
+# hsts = false
+```
+
+Environment variables win over both: `BRUM_HTTPS`, `BRUM_TLS_CERT`, `BRUM_TLS_KEY`, `BRUM_HSTS`. Giving `BRUM_TLS_CERT` and `BRUM_TLS_KEY` alone also turns HTTPS on with those files (handy in Docker).
+
+### Trusting Brum's own certificate on a device
+
+Download it on the device from **Server Settings → HTTPS → Download the certificate** (or from `https://machine:3140/api/public/https-certificate`), check that its fingerprint matches the one Brum shows, then:
+
+* **Windows**: open the file → **Install Certificate** → **Current User** → **Place all certificates in the following store** → **Trusted Root Certification Authorities**. Restart the browser. (Firefox keeps its own list: **Settings → Privacy & Security → Certificates → View Certificates → Servers → Import**.)
+* **macOS**: open the file, which adds it to **Keychain Access**. Double-click it there → **Trust** → **When using this certificate: Always Trust**.
+* **Linux**: Chrome and Chromium: **Settings → Privacy and security → Security → Manage certificates → Servers** (or Authorities) **→ Import**. Firefox: as on Windows. System-wide (Debian, Ubuntu): copy it to `/usr/local/share/ca-certificates/` with a `.crt` name and run `sudo update-ca-certificates`.
+* **Android**: **Settings → Security → More security settings → Encryption & credentials → Install a certificate → CA certificate** (names differ a little per phone). Some apps only trust certificates that came with the phone; browsers accept it.
+* **iPhone and iPad**: open the downloaded file and allow the profile, then **Settings → General → VPN & Device Management** → install it. Then **Settings → General → About → Certificate Trust Settings** and switch it on.
+
+Trusting it vouches only for this one certificate. After **Make a new certificate**, trust the new one the same way.
 ---
 
 ## Fleet Federation, Defaults & User Overrides

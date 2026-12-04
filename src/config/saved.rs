@@ -75,6 +75,12 @@ pub const SPECS: &[Spec] = &[
     s("server.upload_max_size_mb", Kind::Int(1, 10_000_000)),
     s("server.session_duration_hours", Kind::Int(1, 8760)),
     s("server.root_path", Kind::Folder),
+    // HTTPS (#210)
+    s("server.https", Kind::Choice(&["off", "self-signed", "certificate"])),
+    s("server.tls_cert", Kind::OptText(1024)),
+    s("server.tls_key", Kind::OptText(1024)),
+    s("server.tls_names", Kind::List),
+    s("server.hsts", Kind::Bool),
     // Who can log in
     s("auth.mode", Kind::Choice(&["mixed", "builtin", "pam"])),
     s("auth.pam_service", Kind::Text(64)),
@@ -235,6 +241,10 @@ fn env_vars_for(key: &str) -> &'static [&'static str] {
     match key {
         "server.port" => &["BRUM_PORT", "CD_PORT", "PORT"],
         "server.host" => &["BRUM_BIND", "BRUM_HOST", "CD_BIND", "CD_HOST", "HOST"],
+        "server.https" => &["BRUM_HTTPS", "BRUM_TLS_CERT"],
+        "server.tls_cert" => &["BRUM_TLS_CERT"],
+        "server.tls_key" => &["BRUM_TLS_KEY"],
+        "server.hsts" => &["BRUM_HSTS"],
         "auth.oidc.enabled" => &["BRUM_OIDC_ENABLED", "OIDC_ENABLED"],
         "auth.oidc.issuer_url" => &["BRUM_OIDC_ISSUER_URL", "OIDC_ISSUER_URL"],
         "auth.oidc.client_id" => &["BRUM_OIDC_CLIENT_ID", "OIDC_CLIENT_ID"],

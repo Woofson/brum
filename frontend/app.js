@@ -101,7 +101,7 @@ const BRUM_ACTIONS = new Set([
   'ssMoveFromFile',
   'fleetMoveFromFile',
   'changeOwnPassword', 'saveRequiredPassword', 'openPasswordReset', 'updatePasswordResetMode', 'submitPasswordReset', 'copyResetPassword',
-  'openServerSettingsGroup', 'ssEdit', 'ssEditList', 'ssEditNumber', 'ssHostChoice', 'ssKeepNetwork', 'ssPickFolder', 'ssReset', 'ssRestart', 'ssRootAdd', 'ssRootEdit', 'ssRootRemove', 'ssSave', 'ssSearch', 'ssShowGroup', 'ssUndo',
+  'openServerSettingsGroup', 'ssEdit', 'ssEditList', 'ssEditNumber', 'ssHostChoice', 'ssKeepNetwork', 'ssHttpsNewCertificate', 'ssPickFolder', 'ssReset', 'ssRestart', 'ssRootAdd', 'ssRootEdit', 'ssRootRemove', 'ssSave', 'ssSearch', 'ssShowGroup', 'ssUndo',
   'protonCancelSignIn', 'protonCheckUpdate', 'protonCopyLink', 'protonInstall', 'protonOpenInPanel',
   'rcloneInstall', 'rcloneCheckUpdate', 'rcloneOpenRemote', 'rcloneTestRemote', 'rcloneRemoveRemote', 'rcloneAddJottacloud',
   'protonOpenLink', 'protonSignIn', 'protonSignOut', 'openProtonSetup', 'backupUseProton',
@@ -10516,6 +10516,8 @@ function accessRulesHtml(rules, removable) {
 const SS_GROUPS = [
   { id: 'reach', icon: 'globe', title: 'Network & Access', desc: 'Where Brum can be opened from, and how long people stay signed in.',
     keys: ['server.host', 'server.port', 'server.server_name', 'server.upload_max_size_mb', 'server.allowed_origins', 'server.trusted_proxies'] },
+  { id: 'https', icon: 'lock', title: 'HTTPS', desc: 'Encrypts everything between browsers and Brum: passwords, logins and files. Phones and tablets also allow more over HTTPS, like installing Brum as an app.',
+    keys: ['server.https', 'server.tls_cert', 'server.tls_key', 'server.tls_names', 'server.hsts'] },
   { id: 'login', icon: 'log-in', title: 'Sign-in', desc: 'Which accounts can sign in to this Brum.',
     keys: ['auth.mode', 'auth.pam_service', 'auth.allow_guest', 'auth.min_password_length'] },
   { id: 'sso', icon: 'key-round', title: 'Single Sign-On', desc: 'Sign in with an account from Authentik, Keycloak, Authelia or a similar service.',
@@ -10549,6 +10551,11 @@ const SS_TEXT = {
   'server.session_duration_hours': { label: 'Stay signed in for (hours)', help: 'After this long, people have to sign in again.' },
   'server.upload_max_size_mb': { label: 'Largest upload (MB)', help: 'The biggest single file that can be uploaded through the browser. 20480 MB is 20 GB.' },
   'server.allowed_origins': { label: 'Extra web addresses Brum is opened at', help: 'Only needed when Brum is opened through a public name, like https://files.example.com. Home network and VPN addresses already work. One per line.' },
+  'server.https': { label: 'HTTPS', help: 'Brum\'s own certificate works straight away; each browser warns once, until you trust it on that device. Your own certificate (Let\'s Encrypt, tailscale cert) needs no warning. Plain http from other devices is sent on to https; this computer keeps working on http://localhost. After the restart you have two minutes to keep the change from the new address, or Brum goes back.', choices: { off: 'Off (plain http)', 'self-signed': 'On, with Brum\'s own certificate', certificate: 'On, with my certificate files' } },
+  'server.tls_cert': { label: 'My certificate file', help: 'Only for "my certificate files": the certificate with its chain, as a PEM file, like /etc/letsencrypt/live/nas.example.com/fullchain.pem. Renewals are picked up without a restart.' },
+  'server.tls_key': { label: 'My private key file', help: 'Its private key, as a PEM file, like …/privkey.pem. Only Brum\'s account should be able to read it.' },
+  'server.tls_names': { label: 'Extra names for Brum\'s own certificate', help: 'This machine\'s name and network addresses are included already. Add other names or addresses Brum is opened at, one per line, then make a new certificate.' },
+  'server.hsts': { label: 'Tell browsers to always use https', help: 'Browsers then refuse plain http to this address for a year, even if HTTPS is turned off again. Turn it on only once HTTPS works well, and not with Brum\'s own certificate.' },
   'server.trusted_proxies': { label: 'Reverse proxies to trust', help: 'Only needed behind Caddy, Nginx, Traefik or similar: their addresses, so Brum sees who is really connecting. One per line, like 127.0.0.1 or 172.16.0.0/12.' },
   'auth.mode': { label: 'Accounts that can sign in', help: 'Brum accounts are made in Admin → Users. Computer accounts are the accounts of this machine (Linux PAM or Windows).', choices: { mixed: 'Brum accounts and this computer\'s accounts', builtin: 'Only Brum accounts', pam: 'Only this computer\'s accounts' } },
   'auth.pam_service': { label: 'PAM service', help: 'Linux only. Which login rules computer accounts are checked against. "login" is right for almost everyone.' },
@@ -10799,7 +10806,8 @@ function renderServerSettings() {
   } else {
     const g = SS_GROUPS.find(x => x.id === SS.group) || SS_GROUPS[0];
     const rows = g.keys.map(ssSetting).filter(Boolean).map(ssRowHtml).join('');
-    sections = `<div class="settings-group-card ss-card"><div class="ss-group-head"><h4 class="settings-section-title"><i data-lucide="${g.icon}"></i> ${escapeHtml(g.title)}</h4><p class="settings-card-desc">${escapeHtml(g.desc)}</p></div>${rows}</div>`;
+    const extra = g.id === 'https' ? `<div id="ss-https-status" class="ss-https-status">${ssHttpsStatusHtml()}</div>` : '';
+    sections = `<div class="settings-group-card ss-card"><div class="ss-group-head"><h4 class="settings-section-title"><i data-lucide="${g.icon}"></i> ${escapeHtml(g.title)}</h4><p class="settings-card-desc">${escapeHtml(g.desc)}</p></div>${extra}${rows}</div>`;
   }
 
 
@@ -10807,6 +10815,7 @@ function renderServerSettings() {
   const caret = document.activeElement?.selectionStart;
   box.innerHTML = `${banners.join('')}${safetyView ? '' : `<div class="ss-chips">${chips}</div>`}${sections}<div class="ss-footer-slot"></div>`;
   bindActions(box);
+  if (!safetyView && !q && SS.group === 'https' && !SS.httpsLoading) ssLoadHttpsStatus();
   if (window.lucide) lucide.createIcons({ root: box });
   ssRenderFooter();
   if (focusId) {
@@ -10816,6 +10825,79 @@ function renderServerSettings() {
       try { if (caret != null && el.setSelectionRange) el.setSelectionRange(caret, caret); } catch (e) {}
     }
   }
+}
+
+// ---- HTTPS status (#210) ----
+async function ssLoadHttpsStatus() {
+  SS.httpsLoading = true;
+  try {
+    const resp = await fetch('/api/admin/https');
+    SS.https = resp.ok ? await resp.json() : null;
+  } catch (_) { SS.https = null; }
+  SS.httpsLoading = false;
+  ssRenderHttpsStatus();
+}
+
+function ssRenderHttpsStatus() {
+  const el = document.getElementById('ss-https-status');
+  if (!el) return;
+  el.innerHTML = ssHttpsStatusHtml();
+  bindActions(el);
+  if (window.lucide) lucide.createIcons({ root: el });
+}
+
+function ssHttpsStatusHtml() {
+  const h = SS.https;
+  if (!h) return '<div class="ss-https-line">Checking…</div>';
+  const day = t => t ? new Date(t * 1000).toLocaleDateString() : '';
+  const daysLeft = t => t ? Math.floor((t * 1000 - Date.now()) / 86400000) : null;
+  const lines = [];
+  if (h.serving) {
+    const how = h.mode === 'self-signed' ? 'with Brum\'s own certificate' : 'with your certificate files';
+    lines.push(`<div class="ss-https-line ss-https-on"><i data-lucide="lock"></i><strong>Brum serves HTTPS</strong>&nbsp;${how}.</div>`);
+    const left = daysLeft(h.expires_at);
+    if (h.expires_at) lines.push(`<div class="ss-https-line">Valid until ${escapeHtml(day(h.expires_at))}${left != null && left < 14 ? ` <span class="ss-https-warn">(${left < 0 ? 'run out' : `${left} days left`})</span>` : ''}.</div>`);
+    if (h.fingerprint) lines.push(`<div class="ss-https-line">Fingerprint (SHA-256), to compare with what the browser shows:</div><div class="ss-https-fp bk-mono">${escapeHtml(h.fingerprint)}</div>`);
+  } else if (h.via_proxy) {
+    lines.push('<div class="ss-https-line ss-https-on"><i data-lucide="lock"></i><strong>This page is encrypted by a reverse proxy</strong>&nbsp;in front of Brum. Brum itself serves plain http.</div>');
+  } else if (h.standalone) {
+    lines.push('<div class="ss-https-line"><i data-lucide="monitor"></i>Desktop mode stays on http://localhost, which browsers treat as secure.</div>');
+  } else {
+    lines.push('<div class="ss-https-line ss-https-off"><i data-lucide="lock-open"></i><strong>Plain http:</strong>&nbsp;passwords and files travel unencrypted on the network.</div>');
+  }
+  const own = h.self_signed;
+  if (own && (h.mode === 'self-signed' || ssCurrent('server.https') === 'self-signed')) {
+    lines.push(`<div class="ss-https-line">Brum's own certificate covers: <span class="bk-mono">${escapeHtml(own.names.join(', '))}</span></div>`);
+    if (own.missing?.length) lines.push(`<div class="ss-https-line ss-https-warn">Not covered yet: <span class="bk-mono">${escapeHtml(own.missing.join(', '))}</span>. Make a new certificate to include them.</div>`);
+  }
+  const buttons = [];
+  if (h.serving) buttons.push('<a class="btn btn-sm" href="/api/public/https-certificate" download><i data-lucide="download"></i> Download the certificate</a>');
+  if (h.mode === 'self-signed' || ssCurrent('server.https') === 'self-signed') buttons.push('<button class="btn btn-sm" data-on-click="ssHttpsNewCertificate"><i data-lucide="refresh-cw"></i> Make a new certificate</button>');
+  if (buttons.length) lines.push(`<div class="tf-actions">${buttons.join('')}</div>`);
+  if (h.serving && h.mode === 'self-signed') lines.push('<div class="settings-field-hint">To stop the browser warning on a device, download the certificate there and trust it once. The HTTPS section of the Configuration manual shows how for Windows, macOS, Linux, Android and iPhone.</div>');
+  return lines.join('');
+}
+
+async function ssHttpsNewCertificate() {
+  const serving = SS.https?.serving && SS.https?.mode === 'self-signed';
+  const ok = await showConfirmDialog({
+    title: 'Make a new certificate?', subtitle: 'For this machine\'s names and addresses as they are now',
+    message: serving
+      ? 'Brum switches to the new certificate at once. Browsers and devices that trusted the old one warn again until you trust the new one.'
+      : 'Brum uses it after the restart.',
+    icon: 'refresh-cw', type: 'warning', confirmText: 'Make it',
+  });
+  if (!ok) return;
+  try {
+    const resp = await fetch('/api/admin/https/new-certificate', { method: 'POST' });
+    const text = await resp.text();
+    if (!resp.ok) throw new Error(text);
+    SS.https = JSON.parse(text);
+    showToast(SS.https.message || 'Done.', 'success', 8000);
+  } catch (e) {
+    showToast(`No new certificate: ${e.message || e}`, 'error', 8000);
+  }
+  ssRenderHttpsStatus();
 }
 
 function ssRenderFooter() {
@@ -10983,7 +11065,7 @@ async function ssRestart() {
   const ok = await showConfirmDialog({
     title: 'Restart Brum?', subtitle: 'Saved settings take effect',
     message: net
-      ? `Brum restarts with its new address (port ${net.port}). Open it there and press "Keep it" within ${Math.round(net.seconds / 60)} minutes, or Brum goes back to the current address by itself. Copies and other tasks in progress are interrupted.`
+      ? `Brum restarts with its new address${net.https ? ' (https' : ' (http'}, port ${net.port}). Open it there and press "Keep it" within ${Math.round(net.seconds / 60)} minutes, or Brum goes back to the current address by itself.${net.https && ssCurrent('server.https') === 'self-signed' ? ' The browser warns about Brum\'s own certificate: compare the fingerprint, then continue.' : ''} Copies and other tasks in progress are interrupted.`
       : 'Brum restarts and this page reloads. Copies and other tasks in progress are interrupted.',
     icon: 'rotate-cw', type: 'warning', confirmText: 'Restart now',
   });
@@ -10993,8 +11075,15 @@ async function ssRestart() {
   const running = SS.data?.running || {};
   let target = location.href;
   // Opened straight at Brum's port (no reverse proxy in between): follow a new port
-  if (net && String(location.port || (location.protocol === 'https:' ? 443 : 80)) === String(running.port) && net.port !== running.port) {
-    target = `${location.protocol}//${location.hostname}:${net.port}${location.pathname}`;
+  const direct = String(location.port || (location.protocol === 'https:' ? 443 : 80)) === String(running.port);
+  if (net && direct) {
+    // Opened straight at Brum (no reverse proxy): follow a new port, and HTTPS on or off. This
+    // computer itself may stay on http://localhost.
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+    const protocol = local ? location.protocol : (net.https ? 'https:' : 'http:');
+    if (net.port !== running.port || protocol !== location.protocol) {
+      target = `${protocol}//${location.host.replace(/:\d+$/, '')}:${net.port}${location.pathname}`;
+    }
   }
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   const answers = async () => {

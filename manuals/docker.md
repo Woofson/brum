@@ -174,7 +174,8 @@ Brum automatically recognizes `/data` volumes:
    | `BRUM_BIND` | `0.0.0.0` | Listening network interface |
    | `BRUM_JWT_SECRET` | *(auto-generated)* | Signing key for auth tokens |
    | `BRUM_JWT_SECRET_FILE` | *(unset)* | File holding the signing key, e.g. a Docker secret |
-   | `BRUM_TLS_CERT` / `BRUM_TLS_KEY` | *(unset)* | Certificate and private key (PEM) inside the container, to serve HTTPS; mount them read-only. The health check on `http://localhost` keeps working. See [HTTPS](configuration.md#https) |
+   | `BRUM_HTTPS` | *(unset)* | `off`, `self-signed` or `certificate`; wins over Server Settings. `BRUM_HTTPS=off` gets you back in if HTTPS stops Brum from starting. With `self-signed`, Brum only sees the container's own addresses: add the host's name and address under **Extra names for Brum's own certificate**. See [HTTPS](configuration.md#https) |
+   | `BRUM_TLS_CERT` / `BRUM_TLS_KEY` | *(unset)* | Certificate and private key (PEM) inside the container; giving both turns HTTPS on with them. Mount them read-only. The health check on `http://localhost` keeps working |
    | `BRUM_HSTS` | `false` | With HTTPS on, tell browsers to use only https for a year |
 
    **Sharing the signing key with Docker secrets** (for a Fleet, every node needs the same key). The key stays out of `docker inspect` and the environment:

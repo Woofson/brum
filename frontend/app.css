@@ -18676,3 +18676,12 @@ input[type="checkbox"]:checked::after,
 .tf-user-badge { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; margin-left: 4px; }
 .tf-user-badge.on { background: rgba(16, 185, 129, 0.15); color: #34d399; }
 .tf-user-badge.missing { background: rgba(239, 68, 68, 0.15); color: #f87171; }
+
+/* ===== HTTPS status in Server Settings (#210) ===== */
+.ss-https-status { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin: 2px 12px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-dark); font-size: 12px; color: var(--text-muted); }
+.ss-https-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.ss-https-line > i, .ss-https-line > svg { width: 14px; height: 14px; margin-right: 4px; }
+.ss-https-on strong { color: #34d399; }
+.ss-https-off strong { color: #f87171; }
+.ss-https-warn { color: #fbbf24; }
+.ss-https-fp { font-size: 11px; word-break: break-all; color: var(--text); user-select: all; }

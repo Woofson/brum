@@ -232,8 +232,11 @@ pub struct ServerConfig {
     pub allowed_origins: Vec<String>,
     #[serde(default = "default_true")]
     pub allow_web_config_edit: bool,
-    /// HTTPS (#210): the certificate (PEM, full chain) and its private key (PEM). With both set,
-    /// Brum serves HTTPS; plain http from other devices is sent to https.
+    /// HTTPS (#210): "off", "self-signed" (a certificate Brum makes and keeps next to its
+    /// database) or "certificate" (the files below). Plain http from other devices is sent to https.
+    #[serde(default = "default_https")]
+    pub https: String,
+    /// With https = "certificate": the certificate (PEM, full chain) and its private key (PEM)
     #[serde(default)]
     pub tls_cert: String,
     #[serde(default)]
@@ -241,6 +244,10 @@ pub struct ServerConfig {
     /// Tell browsers to use https only for this address for a year (HSTS). Off by default.
     #[serde(default)]
     pub hsts: bool,
+    /// Extra names or addresses Brum's own certificate is made for (besides this machine's
+    /// name and addresses)
+    #[serde(default)]
+    pub tls_names: Vec<String>,
     /// The config file this configuration was read from (None: no file), so settings set
     /// there can be shown as "set in config file" and left alone by the web page
     #[serde(skip)]
@@ -267,9 +274,11 @@ impl Default for ServerConfig {
             trusted_proxies: Vec::new(),
             allowed_origins: Vec::new(),
             allow_web_config_edit: true,
+            https: default_https(),
             tls_cert: String::new(),
             tls_key: String::new(),
             hsts: false,
+            tls_names: Vec::new(),
             config_file: None,
         }
     }
@@ -376,6 +385,7 @@ fn resolve_jwt_secret(server: &mut ServerConfig, env_secret: Option<String>, env
     }
 }
 fn default_session_hours() -> u64 { 72 }
+fn default_https() -> String { "off".into() }
 /// The Program Files folders of this Windows computer.
 #[cfg(windows)]
 pub(crate) fn windows_program_files_dirs() -> Vec<PathBuf> {
@@ -2501,6 +2511,12 @@ impl ConfigManager {
         }
         if let Ok(v) = std::env::var("BRUM_TLS_KEY") {
             config.server.tls_key = v.trim().to_string();
+        }
+        // Certificate files given in the environment mean "use them", unless BRUM_HTTPS says otherwise
+        if let Ok(v) = std::env::var("BRUM_HTTPS") {
+            config.server.https = v.trim().to_ascii_lowercase();
+        } else if std::env::var_os("BRUM_TLS_CERT").is_some() && std::env::var_os("BRUM_TLS_KEY").is_some() {
+            config.server.https = "certificate".into();
         }
         if let Ok(v) = std::env::var("BRUM_HSTS") {
             config.server.hsts = matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
