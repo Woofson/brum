@@ -94,7 +94,7 @@ const BRUM_ACTION_EVENTS = [
 const BRUM_ACTION_SELECTOR = BRUM_ACTION_EVENTS
   .map(t => `[data-on-${t}], [data-${t}-stop], [data-${t}-prevent], [data-${t}-steps]`).join(', ');
 const BRUM_ACTIONS = new Set([
-  'cancelLoginCodeStep', 'startTwoFactorSetup', 'confirmTwoFactorSetup', 'cancelTwoFactorSetup', 'copyRecoveryCodes',
+  'cancelLoginCodeStep', 'showForgotPassword', 'submitForgotPassword', 'backToLogin', 'submitPasswordReset', 'startTwoFactorSetup', 'confirmTwoFactorSetup', 'cancelTwoFactorSetup', 'copyRecoveryCodes',
   'downloadRecoveryCodes', 'finishRecoveryCodes', 'showTwoFactorConfirm', 'submitTwoFactorConfirm', 'cancelTwoFactorConfirm',
   'forgetRememberedDevice', 'resetUserTwoFactor',
   'fleetManualForm', 'fleetManualCancel', 'fleetManualSave',
@@ -3486,6 +3486,12 @@ function updateStandaloneUI() {
 }
 
 async function checkAuthAndLoad() {
+  // A link from a password reset email (#207): show only the new-password screen
+  const resetToken = takeResetTokenFromAddress();
+  if (resetToken) {
+    showPasswordResetScreen(resetToken);
+    return;
+  }
   const urlParams = new URLSearchParams(window.location.search);
   const ssoSuccess = urlParams.get('sso_success');
   const urlError = urlParams.get('error');
@@ -3668,6 +3674,8 @@ async function checkAuthAndLoad() {
   // Not authenticated: show login screen
   loadOidcConfig();
   loadFirstLoginNote();
+  loadPasswordResetStatus();
+  showLoginNoticeFromReset();
   document.documentElement.classList.remove('auth-pending-lock', 'auth-verifying', 'auth-ready');
   document.documentElement.classList.add('auth-pending-login');
   showModal('login-modal');
@@ -27310,6 +27318,180 @@ async function loadFirstLoginNote() {
   } catch (e) {
     console.warn('Failed to check first-login note:', e);
   }
+}
+
+// ---- Forgot password (#207) ----
+
+// A reset link pasted into a tab where Brum is already open changes only the part after #
+window.addEventListener('hashchange', () => {
+  const token = takeResetTokenFromAddress();
+  if (token) showPasswordResetScreen(token);
+});
+
+// The secret of a reset link travels after # (never sent to servers); take it out of the address at once
+function takeResetTokenFromAddress() {
+  const m = (window.location.hash || '').match(/^#reset=([A-Za-z0-9_-]{20,200})$/);
+  if (!m) return null;
+  window.history.replaceState(null, document.title, window.location.pathname + window.location.search);
+  return m[1];
+}
+
+// Which part of the login card shows: the sign-in form, "forgot password" or "new password"
+function showLoginView(view) {
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
+  show('login-form', view === 'login');
+  show('login-forgot', view === 'forgot');
+  show('login-reset', view === 'reset');
+  const sso = document.getElementById('login-sso-section');
+  if (sso) sso.style.display = (view === 'login' && App.oidcConfig?.enabled) ? 'block' : 'none';
+  if (window.lucide) lucide.createIcons();
+}
+
+async function loadPasswordResetStatus() {
+  try {
+    const resp = await fetch('/api/auth/password-reset');
+    const data = resp.ok ? await resp.json() : null;
+    App.passwordResetAvailable = !!data?.available;
+  } catch (_) {
+    App.passwordResetAvailable = false;
+  }
+  const link = document.getElementById('login-forgot-link');
+  if (link) link.style.display = App.passwordResetAvailable ? '' : 'none';
+}
+
+function showForgotPassword() {
+  const field = document.getElementById('forgot-login');
+  const typed = document.getElementById('login-username')?.value.trim() || document.getElementById('reset-username')?.value || '';
+  if (field && !field.value) field.value = typed;
+  ['forgot-error', 'forgot-notice'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
+  const btn = document.getElementById('btn-forgot-send');
+  if (btn) btn.disabled = false;
+  showLoginView('forgot');
+  setTimeout(() => field?.focus(), 50);
+}
+
+async function submitForgotPassword() {
+  const field = document.getElementById('forgot-login');
+  const btn = document.getElementById('btn-forgot-send');
+  const err = document.getElementById('forgot-error');
+  const note = document.getElementById('forgot-notice');
+  const login = field?.value.trim() || '';
+  err.style.display = 'none';
+  note.style.display = 'none';
+  if (!login) {
+    err.textContent = 'Type your username or email address.';
+    err.style.display = 'block';
+    return;
+  }
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const resp = await fetch('/api/auth/password-reset/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ login }),
+    });
+    const text = await resp.text();
+    let data = {};
+    try { data = JSON.parse(text); } catch (_) { data = { message: text }; }
+    if (!resp.ok) throw new Error(data.message || data.error || text || `Error ${resp.status}`);
+    note.textContent = data.message;
+    note.style.display = 'block';
+    // Asking again straight away would only send another link that replaces this one
+    setTimeout(() => { btn.disabled = false; }, 30000);
+  } catch (e) {
+    err.textContent = e.message;
+    err.style.display = 'block';
+    btn.disabled = false;
+  }
+}
+
+function backToLogin() {
+  // The new-password screen came from an email link: start Brum fresh
+  if (App.resetToken) {
+    window.location.replace(window.location.pathname);
+    return;
+  }
+  showLoginView('login');
+  setTimeout(() => document.getElementById('login-username')?.focus(), 50);
+}
+
+async function showPasswordResetScreen(token) {
+  App.resetToken = token;
+  document.documentElement.classList.remove('auth-pending-lock', 'auth-verifying', 'auth-ready');
+  document.documentElement.classList.add('auth-pending-login');
+  showModal('login-modal');
+  showLoginView('reset');
+  loadPasswordResetStatus();
+  const intro = document.getElementById('reset-intro');
+  const fields = document.getElementById('reset-fields');
+  const save = document.getElementById('btn-reset-save');
+  const again = document.getElementById('reset-new-link');
+  let data = null;
+  try {
+    const resp = await fetch('/api/auth/password-reset/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    data = resp.ok ? await resp.json() : { valid: false, error: await resp.text() };
+  } catch (e) {
+    data = { valid: false, error: e.message };
+  }
+  if (data.valid) {
+    intro.innerHTML = `For the account <strong>${escapeHtml(data.username)}</strong>. At least ${Number(data.min_length) || 8} characters.`;
+    document.getElementById('reset-username').value = data.username;
+    fields.style.display = '';
+    save.style.display = '';
+    setTimeout(() => document.getElementById('reset-password')?.focus(), 50);
+  } else {
+    intro.textContent = data.error || 'This link no longer works: it was used already, it is older than 30 minutes, or a newer one was sent.';
+    if (App.passwordResetAvailable !== false) again.style.display = '';
+  }
+}
+
+async function submitPasswordReset() {
+  const p1 = document.getElementById('reset-password').value;
+  const p2 = document.getElementById('reset-password2').value;
+  const err = document.getElementById('reset-error');
+  const btn = document.getElementById('btn-reset-save');
+  err.style.display = 'none';
+  if (!p1) { err.textContent = 'Type a new password.'; err.style.display = 'block'; return; }
+  if (p1 !== p2) { err.textContent = 'The two passwords are not the same.'; err.style.display = 'block'; return; }
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const resp = await fetch('/api/auth/password-reset/complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: App.resetToken, password: p1 }),
+    });
+    const text = await resp.text();
+    let data = {};
+    try { data = JSON.parse(text); } catch (_) { data = { message: text }; }
+    if (!resp.ok) throw new Error(data.message || data.error || text || `Error ${resp.status}`);
+    // On to a fresh sign-in page that says so, with the username filled in
+    sessionStorage.setItem('brum_login_notice', JSON.stringify({ text: data.message, username: data.username }));
+    window.location.replace(window.location.pathname);
+  } catch (e) {
+    err.textContent = e.message;
+    err.style.display = 'block';
+    btn.disabled = false;
+  }
+}
+
+function showLoginNoticeFromReset() {
+  const raw = sessionStorage.getItem('brum_login_notice');
+  if (!raw) return;
+  sessionStorage.removeItem('brum_login_notice');
+  try {
+    const n = JSON.parse(raw);
+    const box = document.getElementById('login-notice');
+    if (box && n.text) { box.textContent = n.text; box.style.display = 'block'; }
+    const user = document.getElementById('login-username');
+    if (user && n.username) user.value = n.username;
+    setTimeout(() => document.getElementById('login-password')?.focus(), 150);
+  } catch (_) {}
 }
 
 async function loadOidcConfig() {

@@ -6039,6 +6039,7 @@
             <div class="login-2fa-hint"><a href="#" id="login-2fa-start-over" data-on-click="cancelLoginCodeStep" data-click-prevent>Start over with another account</a></div>
           </div>
           <div id="login-error" class="login-error-msg" style="display: none;"></div>
+          <div id="login-notice" class="login-notice-msg" style="display: none;"></div>
           <div id="login-first-note" class="login-first-note" style="display: none;">
             <i data-lucide="key-round" class="login-first-note-icon"></i>
             <div>First login: the username is <strong id="login-first-note-user">admin</strong> and its password is saved on the Brum machine in <code id="login-first-note-path"></code></div>
@@ -6049,6 +6050,68 @@
             <i data-lucide="log-in" style="width: 14px; height: 14px;"></i>
             <span>Log In</span>
           </button>
+          <a href="#" id="login-forgot-link" class="login-forgot-link" style="display: none;" data-on-click="showForgotPassword" data-click-prevent>Forgot password?</a>
+        </div>
+      </form>
+      <!-- Forgot password (#207): ask for a reset link by email -->
+      <form id="login-forgot" style="display: none;" data-submit-prevent data-on-submit="submitForgotPassword">
+        <div class="login-card-body">
+          <div class="login-reset-title">Forgot your password?</div>
+          <div class="login-2fa-hint">Type your username or email address. If the account has an email address, Brum sends it a link to choose a new password.</div>
+          <div class="login-form-group">
+            <label for="forgot-login" class="login-label">
+              <i data-lucide="user" class="login-label-icon"></i> Username or email address
+            </label>
+            <div class="login-input-wrapper">
+              <input type="text" id="forgot-login" class="login-input" autocomplete="username" spellcheck="false" placeholder="Username or email address">
+            </div>
+          </div>
+          <div id="forgot-error" class="login-error-msg" style="display: none;"></div>
+          <div id="forgot-notice" class="login-notice-msg" style="display: none;"></div>
+          <div class="login-2fa-hint">Accounts of this computer (Linux or Windows) and single sign-on accounts change their password there, not in Brum.</div>
+        </div>
+        <div class="login-card-footer">
+          <button type="button" class="btn btn-accent login-submit-btn" id="btn-forgot-send" data-on-click="submitForgotPassword">
+            <i data-lucide="mail" style="width: 14px; height: 14px;"></i>
+            <span>Send the link</span>
+          </button>
+          <a href="#" class="login-forgot-link" id="forgot-back" data-on-click="backToLogin" data-click-prevent>Back to sign-in</a>
+        </div>
+      </form>
+      <!-- Choose a new password with a link from an email (#207) -->
+      <form id="login-reset" style="display: none;" data-submit-prevent data-on-submit="submitPasswordReset">
+        <div class="login-card-body">
+          <div class="login-reset-title">Choose a new password</div>
+          <div class="login-2fa-hint" id="reset-intro">Checking the link…</div>
+          <div id="reset-fields" style="display: none;">
+            <input type="text" id="reset-username" autocomplete="username" style="display: none;" readonly>
+            <div class="login-form-group">
+              <label for="reset-password" class="login-label">
+                <i data-lucide="lock" class="login-label-icon"></i> New password
+              </label>
+              <div class="login-input-wrapper">
+                <input type="password" id="reset-password" class="login-input" autocomplete="new-password" placeholder="New password">
+              </div>
+            </div>
+            <div class="login-form-group">
+              <label for="reset-password2" class="login-label">
+                <i data-lucide="lock" class="login-label-icon"></i> The same password again
+              </label>
+              <div class="login-input-wrapper">
+                <input type="password" id="reset-password2" class="login-input" autocomplete="new-password" placeholder="New password again">
+              </div>
+            </div>
+            <div class="login-2fa-hint">Saving signs this account out everywhere. If you use two-factor sign-in, you still need your code.</div>
+          </div>
+          <div id="reset-error" class="login-error-msg" style="display: none;"></div>
+        </div>
+        <div class="login-card-footer">
+          <button type="button" class="btn btn-accent login-submit-btn" id="btn-reset-save" style="display: none;" data-on-click="submitPasswordReset">
+            <i data-lucide="check" style="width: 14px; height: 14px;"></i>
+            <span>Save the new password</span>
+          </button>
+          <a href="#" class="login-forgot-link" id="reset-new-link" style="display: none;" data-on-click="showForgotPassword" data-click-prevent>Ask for a new link</a>
+          <a href="#" class="login-forgot-link" id="reset-back" data-on-click="backToLogin" data-click-prevent>Back to sign-in</a>
         </div>
       </form>
       <div id="login-sso-section" class="login-sso-section" style="display: none;">

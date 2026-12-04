@@ -1,5 +1,5 @@
-//! Email (#207): the mail server Brum sends from, and a test email for admins.
-//! Password reset links and security notices build on this.
+//! Email (#207): the mail server Brum sends from, a test email for admins, and
+//! "forgot password" links for Brum's own accounts.
 //!
 //! The settings live in Server Settings like the others, but take effect as soon as they are
 //! saved: each email reads what is saved at that moment.
@@ -7,7 +7,7 @@
 use crate::config::{ConfigManager, EmailConfig};
 use crate::server::middleware::{extract_claims_or_local, require_admin};
 use crate::server::AppState;
-use axum::{extract::State, http::{HeaderMap, StatusCode}, response::Json};
+use axum::{extract::{ConnectInfo, State}, http::{HeaderMap, StatusCode}, response::Json};
 use lettre::message::{header::ContentType, Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -16,6 +16,13 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 type ApiError = (StatusCode, String);
+
+/// How long a "forgot password" link works
+pub const RESET_MINUTES: i64 = 30;
+/// Reset emails per account per hour
+const RESET_PER_ACCOUNT: usize = 3;
+/// Reset requests per network address per hour
+const RESET_PER_ADDRESS: usize = 10;
 
 /// The email settings in force right now: config.toml wins over what is saved in Brum.
 pub fn current(state: &AppState) -> EmailConfig {
@@ -147,6 +154,184 @@ pub async fn handle_test_email(State(state): State<AppState>, headers: HeaderMap
     Ok(Json(json!({ "success": true, "message": format!("Test email sent to {}", to) })))
 }
 
+// ---------------- Forgot password ----------------
+
+/// Whether this machine offers "forgot password": sign-in on and email ready.
+pub fn reset_available(state: &AppState) -> bool {
+    state.config.server.enable_auth && !state.config.server.standalone && ready(&current(state))
+}
+
+fn new_token() -> String {
+    let mut b = [0u8; 32];
+    getrandom::getrandom(&mut b).expect("random numbers from the system");
+    base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, b)
+}
+
+fn token_hash(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(token.trim().as_bytes()))
+}
+
+/// An account that may reset its password by email: Brum's own, not disabled, with an address
+fn can_reset(user: &crate::auth::User) -> bool {
+    !user.is_disabled
+        && !crate::auth::password_managed_elsewhere(user)
+        && user.email.as_deref().map(|e| e.contains('@')).unwrap_or(false)
+}
+
+fn client_ip(state: &AppState, headers: &HeaderMap, peer: Option<ConnectInfo<std::net::SocketAddr>>) -> String {
+    crate::server::middleware::resolve_client_ip(headers, peer.map(|c| c.0), &state.config.server.trusted_proxies)
+}
+
+/// Uses the sign-in limit for the address: link checks are tries like passwords are
+fn address_try(state: &AppState, ip: &str) -> Result<(), ApiError> {
+    state.rate_limiter.check_and_record(&format!("login:{}", ip), 10, 60).map_err(|wait| {
+        (StatusCode::TOO_MANY_REQUESTS, format!("Too many tries from this address. Try again in {} seconds.", wait))
+    })
+}
+
+/// Makes a reset link for the account and emails it.
+async fn send_reset_link(state: &AppState, user: &crate::auth::User) -> Result<(), String> {
+    let s = current(state);
+    if !ready(&s) {
+        return Err("Email is not set up".into());
+    }
+    let to = user.email.clone().filter(|e| e.contains('@')).ok_or("This account has no email address")?;
+    let token = new_token();
+    let expires = chrono::Utc::now().timestamp() + RESET_MINUTES * 60;
+    state.auth.create_password_reset(&token_hash(&token), &user.username, "reset", expires).map_err(|e| e.to_string())?;
+    // The part after # never leaves the browser, so the secret stays out of server and proxy logs
+    let url = format!("{}/#reset={}", base_url(&s), token);
+    let name = user.full_name.clone().or(user.nickname.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| user.username.clone());
+    let lines = vec![
+        format!("Hello {},", name),
+        format!("Someone asked to reset the password of your Brum account ({}).", user.username),
+        format!("Use the button below to choose a new password. The link works once, for {} minutes.", RESET_MINUTES),
+        "If you did not ask for this, ignore this email: your password stays the same.".to_string(),
+    ];
+    send_mail(&s, &to, "Reset your Brum password", &lines, Some(("Choose a new password", &url))).await
+}
+
+/// Public: whether the login page shows "Forgot password?".
+pub async fn handle_reset_status(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({ "available": reset_available(&state), "minutes": RESET_MINUTES }))
+}
+
+#[derive(Deserialize)]
+pub struct ForgotRequest {
+    /// Username or email address
+    pub login: String,
+}
+
+/// Public: email a reset link. The answer is always the same, so it never shows whether an
+/// account exists; the email itself is sent in the background.
+pub async fn handle_forgot_password(
+    State(state): State<AppState>,
+    peer: Option<ConnectInfo<std::net::SocketAddr>>,
+    headers: HeaderMap,
+    Json(req): Json<ForgotRequest>,
+) -> Result<Json<Value>, ApiError> {
+    if !reset_available(&state) {
+        return Err((StatusCode::NOT_FOUND, "Password reset by email is not set up on this machine.".into()));
+    }
+    let answer = Json(json!({
+        "success": true,
+        "message": "If an account with an email address matches, we have sent it a link to choose a new password. Check your inbox and spam folder."
+    }));
+    let ip = client_ip(&state, &headers, peer);
+    let login = req.login.trim().to_string();
+    if login.is_empty() || login.len() > 254 {
+        return Ok(answer);
+    }
+    if state.rate_limiter.check_and_record(&format!("reset:ip:{}", ip), RESET_PER_ADDRESS, 3600).is_err() {
+        tracing::warn!(client_ip = %ip, "Too many password reset requests from this address");
+        return Ok(answer);
+    }
+    let user = match state.auth.get_user_by_username(&login).ok().flatten() {
+        Some(u) => Some(u),
+        None if login.contains('@') => state
+            .auth
+            .list_users()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|u| u.email.as_deref().map(|e| e.trim().eq_ignore_ascii_case(&login)).unwrap_or(false)),
+        None => None,
+    };
+    let Some(user) = user.filter(can_reset) else { return Ok(answer) };
+    if state.rate_limiter.check_and_record(&format!("reset:user:{}", user.username.to_lowercase()), RESET_PER_ACCOUNT, 3600).is_err() {
+        tracing::warn!(username = %user.username, "Too many password reset emails for this account");
+        return Ok(answer);
+    }
+    crate::tools::activity::record(&user.username, "password reset requested", &ip, "link sent by email", true);
+    tracing::info!(username = %user.username, client_ip = %ip, "Password reset link requested");
+    let st = state.clone();
+    tokio::spawn(async move {
+        if let Err(e) = send_reset_link(&st, &user).await {
+            tracing::warn!("Could not send the password reset email: {}", e);
+        }
+    });
+    Ok(answer)
+}
+
+#[derive(Deserialize)]
+pub struct TokenRequest {
+    pub token: String,
+}
+
+/// Public: whether a reset link still works, and for which account (so the page can say so
+/// before asking for a password). The secret travels in the body, never in the address.
+pub async fn handle_reset_check(
+    State(state): State<AppState>,
+    peer: Option<ConnectInfo<std::net::SocketAddr>>,
+    headers: HeaderMap,
+    Json(req): Json<TokenRequest>,
+) -> Result<Json<Value>, ApiError> {
+    address_try(&state, &client_ip(&state, &headers, peer))?;
+    let found = state.auth.find_password_reset(&token_hash(&req.token)).ok().flatten();
+    let user = found.as_ref().and_then(|(name, _)| state.auth.get_user_by_username(name).ok().flatten());
+    Ok(Json(match user.filter(|u| !u.is_disabled && !crate::auth::password_managed_elsewhere(u)) {
+        Some(u) => json!({ "valid": true, "username": u.username, "min_length": state.config.auth.min_password_length }),
+        None => json!({ "valid": false }),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct ResetRequest {
+    pub token: String,
+    pub password: String,
+}
+
+/// Public: choose a new password with a reset link. The link stops working, every login of
+/// the account ends, and two-factor sign-in still applies afterwards.
+pub async fn handle_reset_password(
+    State(state): State<AppState>,
+    peer: Option<ConnectInfo<std::net::SocketAddr>>,
+    headers: HeaderMap,
+    Json(req): Json<ResetRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let ip = client_ip(&state, &headers, peer);
+    address_try(&state, &ip)?;
+    let gone = || (StatusCode::BAD_REQUEST, "This link no longer works: it was used already, it is older than 30 minutes, or a newer one was sent. Ask for a new one.".to_string());
+    let (username, _purpose) = state.auth.find_password_reset(&token_hash(&req.token)).ok().flatten().ok_or_else(gone)?;
+    let user = state.auth.get_user_by_username(&username).ok().flatten().ok_or_else(gone)?;
+    if user.is_disabled || crate::auth::password_managed_elsewhere(&user) {
+        return Err((StatusCode::BAD_REQUEST, "This account cannot change its password here.".into()));
+    }
+    crate::auth::check_password_policy(&req.password, &user.username, None, state.config.auth.min_password_length)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("{e}.")))?;
+    let (auth, name, new_pass) = (state.auth.clone(), user.username.clone(), req.password.clone());
+    // Ends every login and cancels every open link of the account
+    tokio::task::spawn_blocking(move || auth.update_user_password(&name, &new_pass))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not save the password: {e}")))?;
+    state.auth.set_must_change_password(&user.username, false).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.rate_limiter.reset(&crate::server::auth_handlers::account_guard_key(&user.username));
+    crate::tools::activity::record(&user.username, "password reset by email", &ip, "", true);
+    tracing::info!(username = %user.username, client_ip = %ip, "Password reset with an email link");
+    Ok(Json(json!({ "success": true, "username": user.username, "message": "Password saved. Sign in with your new password." })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +374,16 @@ mod tests {
         assert!(check(&s).is_err(), "username without password");
         s.password = "pw".into();
         assert!(check(&s).is_ok());
+    }
+
+    #[test]
+    fn tokens_are_random_and_only_their_hash_is_kept() {
+        let a = new_token();
+        assert_ne!(a, new_token());
+        assert!(a.len() >= 43, "256 bits");
+        assert_eq!(token_hash(&a), token_hash(&format!(" {} ", a)));
+        assert_eq!(token_hash(&a).len(), 64);
+        assert!(!token_hash(&a).contains(&a));
     }
 
     #[test]

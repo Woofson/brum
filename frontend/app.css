@@ -18655,6 +18655,12 @@ input[type="checkbox"]:checked::after,
 /* ===== Two-factor authentication (#206) ===== */
 .login-2fa-hint { font-size: 11px; color: var(--text-dim); margin-top: 6px; line-height: 1.5; }
 .login-2fa-hint a { color: var(--accent); }
+.login-forgot-link { display: block; margin-top: 10px; text-align: center; font-size: 12px; color: var(--accent); text-decoration: none; }
+.login-forgot-link:hover { text-decoration: underline; }
+.login-card-footer .login-forgot-link { margin-top: 0; align-self: center; }
+.login-card-body > .login-2fa-hint, #reset-intro { margin-bottom: 10px; }
+.login-reset-title { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
+.login-notice-msg { margin-top: 10px; padding: 8px 10px; border-radius: var(--radius); font-size: 12px; line-height: 1.5; color: #34d399; background: rgba(52, 211, 153, 0.08); border: 1px solid rgba(52, 211, 153, 0.25); }
 .tf-badge { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 4px; }
 .tf-badge.on { background: rgba(16, 185, 129, 0.15); color: #34d399; }
 .tf-badge.off { background: rgba(148, 163, 184, 0.15); color: var(--text-dim); }

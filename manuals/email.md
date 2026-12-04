@@ -38,7 +38,31 @@ The test uses the **saved** settings, so save first. If it fails, Brum shows the
 
 ---
 
-## 2. Common Providers
+## 2. Forgot Password
+
+When email is set up, the login page shows **Forgot password?** under the Log In button.
+
+1. Type your **username or email address** and click **Send the link**.
+2. Brum emails a button to **choose a new password**. The link works **once, for 30 minutes**.
+3. Choose the new password (the same rules as anywhere else in Brum) and sign in with it.
+
+What Brum does to keep this safe:
+
+* **The same answer every time.** "If an account with an email address matches, we have sent it a link", whether or not the account exists, so nobody can use the form to find out who has an account.
+* **Only the newest link works.** Asking again replaces the earlier link. Any password change, also by an admin, cancels open links.
+* **The secret stays out of logs.** It travels after the `#` in the link, which browsers never send to servers or reverse proxies, and Brum stores only a fingerprint (hash) of it.
+* **Everyone is signed out.** Saving the new password ends every login of that account, on every device, and forgets devices remembered for two-factor sign-in.
+* **Two-factor sign-in still applies.** Someone who gets into your email still needs your authenticator code. Lost both your password and your phone? An admin can reset them (Admin → Users).
+* **Limits.** At most 3 emails per account and 10 requests per network address an hour. Wrong or old links count toward Brum's usual limit on sign-in tries.
+* Requests and resets are written to the **Activity Log**.
+
+**Which accounts can use it:** Brum's own accounts that have an email address and are not disabled. People add their own address in **Settings → Account → Profile**. Accounts of the computer (Linux or Windows) and single sign-on accounts change their password there, so they get no email.
+
+**Behind a reverse proxy:** the link starts with **Brum's public address** from the Email settings, so it works from outside your network too.
+
+---
+
+## 3. Common Providers
 
 Providers change these from time to time; their own help pages have the latest values.
 
@@ -55,7 +79,7 @@ Many providers no longer let programs sign in with your normal password once two
 
 ---
 
-## 3. Good to Know
+## 4. Good to Know
 
 ### No encryption
 

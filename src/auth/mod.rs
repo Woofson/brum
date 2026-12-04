@@ -498,6 +498,18 @@ impl AuthManager {
             [],
         )?;
 
+        // Open password reset links (#207): only a hash of each link's secret is kept
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS password_resets (
+                token_hash TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                purpose TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            )",
+            [],
+        )?;
+
         // Locked logins (#206): kept so a restart does not unlock them
         conn.execute(
             "CREATE TABLE IF NOT EXISTS locked_sessions (
@@ -1309,8 +1321,44 @@ impl AuthManager {
             params![password_hash, username],
         )?;
         Self::bump_session_generation(&conn, username)?;
+        // A new password cancels every open reset link of the account (#207)
+        conn.execute("DELETE FROM password_resets WHERE username = ?1", params![username])?;
         self.invalidate_user_cache(username);
         Ok(affected > 0)
+    }
+
+    /// Saves a new reset link (#207) by the hash of its secret. Older links of the account and
+    /// expired links of anyone are dropped, so only the newest link of an account works.
+    pub fn create_password_reset(&self, token_hash: &str, username: &str, purpose: &str, expires_at: i64) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let now = Utc::now().timestamp();
+        let mut conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM password_resets WHERE username = ?1 OR expires_at < ?2", params![username, now])?;
+        tx.execute(
+            "INSERT INTO password_resets (token_hash, username, purpose, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![token_hash, username, purpose, expires_at, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The account and purpose of a reset link that is still valid
+    pub fn find_password_reset(&self, token_hash: &str) -> Result<Option<(String, String)>, Box<dyn std::error::Error + Send + Sync>> {
+        let conn = self.get_read_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT username, purpose FROM password_resets WHERE token_hash = ?1 AND expires_at >= ?2",
+                params![token_hash, Utc::now().timestamp()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Cancels every open reset link of an account
+    pub fn delete_password_resets(&self, username: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute("DELETE FROM password_resets WHERE username = ?1", params![username])?;
+        Ok(())
     }
 
     pub fn update_user_rbac(
@@ -1377,6 +1425,7 @@ impl AuthManager {
         let affected = conn.execute("DELETE FROM users WHERE username = ?1", params![username])?;
         conn.execute("DELETE FROM two_factor WHERE username = ?1", params![username])?;
         conn.execute("DELETE FROM trusted_devices WHERE username = ?1", params![username])?;
+        conn.execute("DELETE FROM password_resets WHERE username = ?1", params![username])?;
         Self::bump_session_generation(&conn, username)?;
         self.invalidate_user_cache(username);
         Ok(affected > 0)
