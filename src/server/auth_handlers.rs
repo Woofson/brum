@@ -69,6 +69,10 @@ pub fn is_request_secure_peer(
     peer_addr: Option<std::net::SocketAddr>,
     trusted_proxies: &[String],
 ) -> bool {
+    // Brum's own HTTPS (#210)
+    if crate::server::tls::request_came_over_tls(headers) {
+        return true;
+    }
     // If peer_addr is provided, only trust proxy headers if the peer is in trusted_proxies
     if let Some(peer) = peer_addr {
         if !crate::server::middleware::is_ip_trusted(&peer.ip().to_string(), trusted_proxies) {

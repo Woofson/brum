@@ -786,9 +786,15 @@ async fn handle_save_config_file_inner(
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("Failed to merge masked configuration: {}", e)))?;
 
     // Validate TOML syntax & schema of the final merged configuration before saving
-    let _: AppConfig = toml::from_str(&merged_content).map_err(|e| {
+    let parsed: AppConfig = toml::from_str(&merged_content).map_err(|e| {
         (StatusCode::BAD_REQUEST, format!("Invalid TOML syntax: {}. {}", e, tip))
     })?;
+    // HTTPS certificate files (#210) must work, or Brum would not start next time. Environment
+    // variables win over the file, so they are not checked here.
+    if std::env::var_os("BRUM_TLS_CERT").is_none() && std::env::var_os("BRUM_TLS_KEY").is_none() {
+        crate::server::tls::check_files(&parsed.server.tls_cert, &parsed.server.tls_key)
+            .map_err(|e| (StatusCode::BAD_REQUEST, format!("Not saved: {e}")))?;
+    }
 
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);

@@ -475,6 +475,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     };
 
     let app = create_router(state);
+    // HTTPS (#210): a problem with the certificate stops the start instead of quietly serving http
+    let tls = crate::server::tls::prepare(&config).map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
 
     let addr_str = format!("{}:{}", bind_host, config.server.port);
     let listener = match tokio::net::TcpListener::bind(&addr_str).await {
@@ -493,7 +495,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let bound_port = bound_addr.port();
     config.server.port = bound_port;
 
-    crate::logging::log_running(bound_addr);
+    crate::logging::log_running(bound_addr, tls.is_some());
     if config.server.standalone {
         info!("Desktop mode: you are signed in as '{}' automatically", crate::instance::get_current_os_username());
     } else if !config.server.enable_auth {
@@ -514,7 +516,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     if should_launch_browser {
         tokio::spawn(async move {
-            if let Err(e) = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
+            if let Err(e) = crate::server::tls::serve(listener, app, tls, std::future::pending()).await {
                 tracing::error!("Brum server error: {}", e);
             }
         });
@@ -529,7 +531,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         crate::instance::unregister_user_instance();
         return Ok(());
     } else {
-        let res = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
+        let res = crate::server::tls::serve(listener, app, tls, std::future::pending()).await;
         crate::instance::unregister_user_instance();
         if let Err(e) = res {
             return Err(Box::<dyn std::error::Error + Send + Sync>::from(e));

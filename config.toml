@@ -28,6 +28,11 @@ allow_web_config_edit = true
 # here: the environment variable BRUM_JWT_SECRET, or a file named here.
 # jwt_secret_file = "/etc/brum/jwt.secret"
 
+# HTTPS: give Brum a certificate and its private key (PEM files) to serve
+# https:// on its usual port. Renewed files are picked up without a restart.
+# tls_cert = "/etc/brum/tls/fullchain.pem"
+# tls_key = "/etc/brum/tls/privkey.pem"
+
 # Also possible here instead of in Server Settings (a value here wins):
 # host = "0.0.0.0"     # "0.0.0.0" = every network, "127.0.0.1" = only this computer
 # port = 3140

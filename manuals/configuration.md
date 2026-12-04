@@ -79,6 +79,7 @@ Some settings cannot be changed in the page, on purpose:
 | `[server]` `allow_web_config_edit` | It decides whether settings may be changed in the page at all (see below) |
 | `[server]` `jwt_secret`, `jwt_secret_file` | The shared Fleet signing key; kept out of the database |
 | `[server]` `enable_auth` | Switching logins off from a web page is too easy to do by mistake |
+| `[server]` `tls_cert`, `tls_key`, `hsts` | A wrong certificate stops Brum from starting; see [HTTPS](#https) |
 | `[auth]` `default_admin_user`, `default_admin_pass` | They only matter the very first time Brum starts |
 | `[terminal]` `default_shell`, `user_shells`; `[proton]` `cli_path`; `[rclone]` `cli_path` | They name programs to run |
 | `[plugins]` `directory`, `user_directory` | They decide where Chewtoys are loaded from |
@@ -540,6 +541,31 @@ When you log in from the web page, Brum keeps the login only in a protected cook
 * **One cookie per Brum**: the cookie is named after the port the browser uses (for example `brum_session_3140`), so two Brums on the same computer keep separate logins.
 * **Scripts and tools are unchanged**: `POST /api/auth/login` still returns the login in its reply, and API tokens work as before with `Authorization: Bearer …`.
 * **Upgrading**: a browser that still holds a login stored by an older Brum swaps it once for the protected cookie and then forgets the old copy. Nobody has to log in again.
+
+## HTTPS
+
+Brum can serve HTTPS by itself, so passwords, login cookies and files travel encrypted on your network without a reverse proxy. It is off until you give Brum a certificate. Browsers also allow more over HTTPS from other devices: installing Brum as an app, the clipboard and more.
+
+Give Brum a certificate and its private key, both as PEM files, in `config.toml`:
+
+```toml
+[server]
+tls_cert = "/etc/brum/tls/fullchain.pem"   # the certificate, with its chain
+tls_key = "/etc/brum/tls/privkey.pem"      # its private key
+# hsts = false                             # see below
+```
+
+or as environment variables `BRUM_TLS_CERT` and `BRUM_TLS_KEY` (handy in Docker). Then restart Brum. Certificates can come from Let's Encrypt (certbot, acme.sh), from `tailscale cert`, or from your own certificate authority.
+
+* **Same port**: Brum answers HTTPS on its usual port (3140), so the address becomes `https://machine:3140`.
+* **Plain http** from other devices is sent on to the same address with `https://`. From the machine itself, `http://localhost` keeps working, for local tools and Docker health checks; browsers treat `localhost` as secure already.
+* **Renewals** are picked up within a minute, without a restart. If the new files do not fit together yet (for example the certificate is renewed a moment before its key), Brum keeps the previous certificate until they do.
+* **Problems stop the start**: a missing or unreadable file, a file that is not PEM, or a key that does not belong to the certificate. The log says which. Brum never falls back to plain http quietly when HTTPS was asked for. The `config.toml` editor in Brum refuses to save certificate settings that would not work.
+* **Keep the key private**: on Linux and macOS Brum warns when every account on the machine can read the key file. Use `chmod 600` (or `640` with a group for Brum's account).
+* **HSTS** (`hsts = true` or `BRUM_HSTS=true`, off by default) tells browsers to use only https for this address for a year. Turn it on only once HTTPS works well: browsers then refuse plain http to this name even if you turn HTTPS off again.
+* **Desktop mode** (`brum -s`) stays on `http://localhost` and ignores these settings.
+* **Behind a reverse proxy**: nothing changes while Brum's own HTTPS is off. If you turn it on, let the proxy connect to Brum with `https://`, or the proxy gets the redirect to https.
+* **Fleet**: on the other Fleet machines, change this machine's address to `https://`. Its certificate must be one they trust (Let's Encrypt or `tailscale cert`, for example).
 
 ---
 

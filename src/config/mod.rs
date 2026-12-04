@@ -232,6 +232,15 @@ pub struct ServerConfig {
     pub allowed_origins: Vec<String>,
     #[serde(default = "default_true")]
     pub allow_web_config_edit: bool,
+    /// HTTPS (#210): the certificate (PEM, full chain) and its private key (PEM). With both set,
+    /// Brum serves HTTPS; plain http from other devices is sent to https.
+    #[serde(default)]
+    pub tls_cert: String,
+    #[serde(default)]
+    pub tls_key: String,
+    /// Tell browsers to use https only for this address for a year (HSTS). Off by default.
+    #[serde(default)]
+    pub hsts: bool,
     /// The config file this configuration was read from (None: no file), so settings set
     /// there can be shown as "set in config file" and left alone by the web page
     #[serde(skip)]
@@ -258,6 +267,9 @@ impl Default for ServerConfig {
             trusted_proxies: Vec::new(),
             allowed_origins: Vec::new(),
             allow_web_config_edit: true,
+            tls_cert: String::new(),
+            tls_key: String::new(),
+            hsts: false,
             config_file: None,
         }
     }
@@ -2483,6 +2495,15 @@ impl ConfigManager {
             if !h.trim().is_empty() {
                 config.server.host = h.trim().to_string();
             }
+        }
+        if let Ok(v) = std::env::var("BRUM_TLS_CERT") {
+            config.server.tls_cert = v.trim().to_string();
+        }
+        if let Ok(v) = std::env::var("BRUM_TLS_KEY") {
+            config.server.tls_key = v.trim().to_string();
+        }
+        if let Ok(v) = std::env::var("BRUM_HSTS") {
+            config.server.hsts = matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
         }
         if let Ok(db) = std::env::var("BRUM_DATABASE_PATH").or_else(|_| std::env::var("CD_DATABASE_PATH")).or_else(|_| std::env::var("DATABASE_PATH")) {
             if !db.trim().is_empty() {

@@ -164,6 +164,13 @@ fn run_service(_arguments: Vec<OsString>) -> Result<(), Box<dyn std::error::Erro
         };
 
         let app = crate::server::create_router(state);
+        let tls = match crate::server::tls::prepare(&config) {
+            Ok(t) => t,
+            Err(e) => {
+                error!("Brum cannot start HTTPS: {}", e);
+                return;
+            }
+        };
         let addr_str = format!("{}:{}", config.server.host, config.server.port);
         let addr: std::net::SocketAddr = match addr_str.parse() {
             Ok(a) => a,
@@ -181,7 +188,7 @@ fn run_service(_arguments: Vec<OsString>) -> Result<(), Box<dyn std::error::Erro
             }
         };
 
-        crate::logging::log_running(addr);
+        crate::logging::log_running(addr, tls.is_some());
 
         let (async_stop_tx, async_stop_rx) = tokio::sync::oneshot::channel::<()>();
 
@@ -190,12 +197,11 @@ fn run_service(_arguments: Vec<OsString>) -> Result<(), Box<dyn std::error::Erro
             let _ = async_stop_tx.send(());
         });
 
-        let _ = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-            .with_graceful_shutdown(async move {
-                let _ = async_stop_rx.await;
-                info!("Brum Windows Service stop requested. Shutting down HTTP server.");
-            })
-            .await;
+        let _ = crate::server::tls::serve(listener, app, tls, async move {
+            let _ = async_stop_rx.await;
+            info!("Brum Windows Service stop requested. Shutting down HTTP server.");
+        })
+        .await;
     });
 
     // Inform SCM that the service is stopped

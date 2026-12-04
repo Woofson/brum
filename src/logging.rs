@@ -160,15 +160,19 @@ pub fn log_start(what: &str) {
 }
 
 /// Where to open Brum once it listens (0.0.0.0 is not an address anyone can open)
-pub fn log_running(addr: std::net::SocketAddr) {
+pub fn log_running(addr: std::net::SocketAddr, https: bool) {
     let port = addr.port();
+    let scheme = if https { "https" } else { "http" };
     if addr.ip().is_unspecified() {
         let host = crate::server::system_handlers::get_system_hostname();
-        info!("Brum is running: open http://localhost:{} (from other devices: http://{}:{})", port, host, port);
+        info!("Brum is running: open {scheme}://localhost:{} (from other devices: {scheme}://{}:{})", port, host, port);
     } else if addr.ip().is_loopback() {
-        info!("Brum is running: open http://localhost:{} (this machine only)", port);
+        info!("Brum is running: open {scheme}://localhost:{} (this machine only)", port);
     } else {
-        info!("Brum is running: open http://{}", addr);
+        info!("Brum is running: open {scheme}://{}", addr);
+    }
+    if https {
+        info!("HTTPS is on: plain http from other devices is sent to https; this machine may still use http://localhost");
     }
 }
 

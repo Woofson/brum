@@ -1,4 +1,5 @@
 pub mod middleware;
+pub mod tls;
 pub mod auth_handlers;
 pub mod fs_handlers;
 pub mod share_handlers;

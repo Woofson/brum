@@ -160,6 +160,7 @@ pub async fn start_background_server(mut config: AppConfig) -> Result<(u16, Opti
     config.check_signing_secret()?;
     let state = create_app_state(&config, instance_info.clone())?;
     let app = create_router(state);
+    let tls = crate::server::tls::prepare(&config).map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
 
     let addr_str = format!("{}:{}", bind_host, config.server.port);
     let listener = match tokio::net::TcpListener::bind(&addr_str).await {
@@ -184,10 +185,10 @@ pub async fn start_background_server(mut config: AppConfig) -> Result<(u16, Opti
         let _ = crate::instance::register_user_instance(bound_port, &inst.instance_token);
     }
 
-    info!("Brum embedded server listening on http://{}", local_addr);
+    info!("Brum embedded server listening on {}://{}", if tls.is_some() { "https" } else { "http" }, local_addr);
 
     tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
+        if let Err(e) = crate::server::tls::serve(listener, app, tls, std::future::pending()).await {
             tracing::error!("Brum server error: {}", e);
         }
     });
