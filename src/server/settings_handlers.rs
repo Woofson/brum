@@ -1,6 +1,7 @@
 //! Server settings for admins (#195): read them, and save the ones that are not already set in
 //! config.toml or by an environment variable. Saved settings take effect when Brum restarts,
-//! except how the machine is shown (name badge, login page, tab title), which applies at once.
+//! except how the machine is shown (name badge, login page, tab title), how long sign-ins last
+//! and email, which apply at once.
 
 use crate::config::saved::{self, Kind};
 use crate::config::{AppConfig, ConfigManager};
@@ -83,7 +84,7 @@ pub async fn handle_get_server_settings(State(state): State<AppState>, headers: 
             // Only whether it has a value is shown; the value itself never leaves the server
             let shown_cfg = if env.is_some() { &*state.config } else { &next };
             let set = !secret_of(shown_cfg, spec.key).is_empty();
-            let pending = env.is_none() && secret_of(&next, spec.key) != secret_of(&state.config, spec.key);
+            let pending = env.is_none() && !saved::is_live(spec.key) && secret_of(&next, spec.key) != secret_of(&state.config, spec.key);
             (Value::String(if set { SECRET_MASK.into() } else { String::new() }), pending)
         } else if env.is_some() {
             (saved::value_in(&running_json, spec.key), false)
@@ -122,6 +123,7 @@ fn secret_of<'a>(cfg: &'a AppConfig, key: &str) -> &'a str {
     match key {
         "auth.oidc.client_secret" => &cfg.auth.oidc.client_secret,
         "syncthing.api_key" => &cfg.syncthing.api_key,
+        "email.password" => &cfg.email.password,
         _ => "",
     }
 }
@@ -185,6 +187,11 @@ pub async fn handle_save_server_settings(State(state): State<AppState>, headers:
 
     // Brum must still be able to start with everything together
     let next = next_start(file.as_ref(), &saved_now).map_err(|e| (StatusCode::BAD_REQUEST, format!("These settings do not fit together: {e}")))?;
+
+    // Email settings must be able to work together (#207)
+    if writes.iter().any(|(k, _)| k.starts_with("email.")) {
+        crate::server::email::check(&next.email).map_err(|e| (StatusCode::BAD_REQUEST, format!("{e}.")))?;
+    }
 
     // HTTPS certificate files must work, or Brum would not start (#210)
     if writes.iter().any(|(k, _)| k.starts_with("server.https") || k.starts_with("server.tls_")) && saved::env_override("server.https").is_none() {

@@ -53,9 +53,49 @@ pub struct AppConfig {
     /// `[activity]`: the record of who did what to which files (#193)
     #[serde(default)]
     pub activity: ActivityConfig,
+    /// `[email]`: the mail server Brum sends from (password reset and security notices, #207)
+    #[serde(default)]
+    pub email: EmailConfig,
     /// `[[access.rules]]`: who may read, write or not touch which folders on this machine (#193)
     #[serde(default)]
     pub access: AccessConfig,
+}
+
+/// The mail server Brum sends email through (#207). Off until an admin sets it up.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EmailConfig {
+    pub enabled: bool,
+    /// Mail server name, e.g. smtp.example.com
+    pub host: String,
+    pub port: u16,
+    /// "starttls", "tls" or "none"
+    pub security: String,
+    /// Sign-in name at the mail server (empty: no sign-in)
+    pub username: String,
+    /// Never sent to browsers
+    #[serde(skip_serializing)]
+    pub password: String,
+    pub from_name: String,
+    pub from_address: String,
+    /// The address people open Brum at, for links in emails (e.g. https://brum.example.com)
+    pub public_url: String,
+}
+
+impl Default for EmailConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: String::new(),
+            port: 587,
+            security: "starttls".into(),
+            username: String::new(),
+            password: String::new(),
+            from_name: "Brum".into(),
+            from_address: String::new(),
+            public_url: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -186,6 +226,7 @@ impl Default for AppConfig {
             proton: crate::vfs::proton::ProtonConfig::default(),
             rclone: crate::vfs::rclone::RcloneConfig::default(),
             activity: ActivityConfig::default(),
+            email: EmailConfig::default(),
             access: AccessConfig::default(),
         }
     }

@@ -147,6 +147,16 @@ pub const SPECS: &[Spec] = &[
     s("proton.allow_download", Kind::Bool),
     s("rclone.allow_download", Kind::Bool),
     s("notes.notes_folder", Kind::Text(512)),
+    // Email (#207)
+    s("email.enabled", Kind::Bool),
+    s("email.host", Kind::Text(253)),
+    s("email.port", Kind::Int(1, 65535)),
+    s("email.security", Kind::Choice(&["starttls", "tls", "none"])),
+    s("email.username", Kind::Text(256)),
+    s("email.password", Kind::Secret),
+    s("email.from_name", Kind::Text(64)),
+    s("email.from_address", Kind::Text(254)),
+    s("email.public_url", Kind::Url),
     // What everyone sees first
     s("ui.default_pane_count", Kind::Int(1, 4)),
     s("ui.default_layout", Kind::Choice(&["quad", "triple", "dual-vertical", "dual-horizontal", "single"])),
@@ -170,7 +180,7 @@ pub const SPECS: &[Spec] = &[
 ];
 
 /// Settings that take effect at once when saved, without a restart: how this machine is shown
-/// (the name badge, the login page, the browser tab title) and how long sign-ins last.
+/// (the name badge, the login page, the browser tab title), how long sign-ins last, and email.
 pub const LIVE: &[&str] = &[
     // How long sign-ins last (#206): Brum puts a new value in force at once
     "server.session_duration_hours",
@@ -187,6 +197,16 @@ pub const LIVE: &[&str] = &[
     "ui.hostname_custom_bg",
     "ui.hostname_custom_border",
     "ui.hostname_custom_glow",
+    // Email is read from what is saved each time it is used (#207)
+    "email.enabled",
+    "email.host",
+    "email.port",
+    "email.security",
+    "email.username",
+    "email.password",
+    "email.from_name",
+    "email.from_address",
+    "email.public_url",
 ];
 
 pub fn is_live(key: &str) -> bool {

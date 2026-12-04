@@ -18,6 +18,7 @@ pub mod pairing_handlers;
 pub mod access_handlers;
 pub mod settings_handlers;
 pub mod two_factor_handlers;
+pub mod email;
 
 pub use middleware::*;
 pub use auth_handlers::*;
@@ -278,6 +279,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/admin/https/new-certificate", post(settings_handlers::handle_https_new_certificate))
         .route("/api/public/https-certificate", get(settings_handlers::handle_https_certificate_download))
         .route("/api/admin/server-settings/move-from-file", post(settings_handlers::handle_move_from_file))
+        .route("/api/admin/email/test", post(email::handle_test_email))
         .route("/api/admin/activity/csv", get(activity_handlers::handle_download_activity))
         .route("/api/tools/sync/runs", get(handle_list_backup_runs))
         .route("/api/tools/sync/runs/:id/files", get(handle_backup_run_files))

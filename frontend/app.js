@@ -101,7 +101,7 @@ const BRUM_ACTIONS = new Set([
   'ssMoveFromFile',
   'fleetMoveFromFile',
   'changeOwnPassword', 'saveRequiredPassword', 'openPasswordReset', 'updatePasswordResetMode', 'submitPasswordReset', 'copyResetPassword',
-  'openServerSettingsGroup', 'ssEdit', 'ssEditList', 'ssEditNumber', 'ssHostChoice', 'ssKeepNetwork', 'ssHttpsNewCertificate', 'ssPickFolder', 'ssReset', 'ssRestart', 'ssRootAdd', 'ssRootEdit', 'ssRootRemove', 'ssSave', 'ssSearch', 'ssShowGroup', 'ssUndo',
+  'openServerSettingsGroup', 'ssEdit', 'ssEditList', 'ssEditNumber', 'ssHostChoice', 'ssKeepNetwork', 'ssHttpsNewCertificate', 'ssPickFolder', 'ssReset', 'ssRestart', 'ssRootAdd', 'ssRootEdit', 'ssRootRemove', 'ssSave', 'ssSearch', 'ssShowGroup', 'ssUndo', 'ssSendTestEmail', 'ssEmailTestInput',
   'protonCancelSignIn', 'protonCheckUpdate', 'protonCopyLink', 'protonInstall', 'protonOpenInPanel',
   'rcloneInstall', 'rcloneCheckUpdate', 'rcloneOpenRemote', 'rcloneTestRemote', 'rcloneRemoveRemote', 'rcloneAddJottacloud',
   'protonOpenLink', 'protonSignIn', 'protonSignOut', 'openProtonSetup', 'backupUseProton',
@@ -10538,6 +10538,8 @@ const SS_GROUPS = [
     keys: ['server.https', 'server.tls_cert', 'server.tls_key', 'server.tls_names', 'server.hsts'] },
   { id: 'login', icon: 'log-in', title: 'Sign-in', desc: 'Which accounts can sign in to this Brum.',
     keys: ['auth.mode', 'auth.pam_service', 'auth.allow_guest', 'auth.min_password_length'] },
+  { id: 'email', icon: 'mail', title: 'Email', desc: 'The mail server Brum sends email through, so people who forget their password can reset it themselves. Email is optional: without it, everything works as before. Saved changes are used straight away, without a restart.',
+    keys: ['email.enabled', 'email.host', 'email.port', 'email.security', 'email.username', 'email.password', 'email.from_name', 'email.from_address', 'email.public_url'] },
   { id: 'sso', icon: 'key-round', title: 'Single Sign-On', desc: 'Sign in with an account from Authentik, Keycloak, Authelia or a similar service.',
     keys: ['auth.oidc.enabled', 'auth.oidc.provider_name', 'auth.oidc.issuer_url', 'auth.oidc.client_id', 'auth.oidc.client_secret', 'auth.oidc.redirect_url', 'auth.oidc.scopes', 'auth.oidc.auto_provision', 'auth.oidc.admin_group', 'auth.oidc.default_user_role', 'auth.oidc.default_home_template', 'auth.oidc.force_sso_only', 'auth.oidc.button_icon'] },
   { id: 'folders', icon: 'folder-tree', title: 'Folders', desc: 'The shared folders everyone with access gets, and where personal folders are.',
@@ -10641,6 +10643,15 @@ const SS_TEXT = {
   'desktop.enable_tray': { label: 'Icon next to the clock', help: 'Windows and Linux desktops: a Brum icon in the system tray.' },
   'syncthing.enabled': { label: 'Use Syncthing', help: 'Shows Syncthing folders and status in Brum.' },
   'syncthing.url': { label: 'Syncthing address', help: 'Usually http://127.0.0.1:8384' },
+  'email.enabled': { label: 'Send email', help: 'Needs the mail server, the sender address and Brum\'s public address below. Send a test email before you rely on it.' },
+  'email.host': { label: 'Mail server', help: 'The outgoing (SMTP) server from your email provider, for example smtp.gmail.com or smtp.fastmail.com.' },
+  'email.port': { label: 'Port', help: '587 for STARTTLS (most providers), 465 for TLS, 25 for none.' },
+  'email.security': { label: 'Encryption', help: 'Use what your provider says. "None" sends your mail password and the emails unencrypted; use it only for a mail server on this machine or your own network.', choices: { starttls: 'STARTTLS (usually port 587)', tls: 'TLS (usually port 465)', none: 'None (unencrypted)' } },
+  'email.username': { label: 'Mail server username', help: 'Often your full email address. Leave empty if the mail server needs no sign-in.' },
+  'email.password': { label: 'Mail server password', help: 'Many providers want an app password here instead of your normal one. Stored encrypted; it is never shown again.' },
+  'email.from_name': { label: 'Sender name', help: 'The name people see the email come from.' },
+  'email.from_address': { label: 'Sender address', help: 'The address emails come from. Most providers only allow your own address or one you added there.' },
+  'email.public_url': { label: 'Brum\'s public address', help: 'The address people open Brum at, for example https://brum.example.com. Links in emails start with it. Needed because behind a reverse proxy Brum cannot tell its outside address on its own.' },
   'syncthing.api_key': { label: 'Syncthing API key', help: 'From Syncthing: Actions → Settings → API Key. Stored encrypted; it is never shown again.' },
   'proton.allow_download': { label: 'Admins can install the Proton Drive program', help: 'Lets the Install button download it from proton.me.' },
   'rclone.allow_download': { label: 'Admins can install rclone (cloud storage)', help: 'Lets the Install button in Cloud Storage download rclone from rclone.org.' },
@@ -10825,7 +10836,8 @@ function renderServerSettings() {
     const g = SS_GROUPS.find(x => x.id === SS.group) || SS_GROUPS[0];
     const rows = g.keys.map(ssSetting).filter(Boolean).map(ssRowHtml).join('');
     const extra = g.id === 'https' ? `<div id="ss-https-status" class="ss-https-status">${ssHttpsStatusHtml()}</div>` : '';
-    sections = `<div class="settings-group-card ss-card"><div class="ss-group-head"><h4 class="settings-section-title"><i data-lucide="${g.icon}"></i> ${escapeHtml(g.title)}</h4><p class="settings-card-desc">${escapeHtml(g.desc)}</p></div>${extra}${rows}</div>`;
+    const after = g.id === 'email' ? ssEmailTestHtml() : '';
+    sections = `<div class="settings-group-card ss-card"><div class="ss-group-head"><h4 class="settings-section-title"><i data-lucide="${g.icon}"></i> ${escapeHtml(g.title)}</h4><p class="settings-card-desc">${escapeHtml(g.desc)}</p></div>${extra}${rows}${after}</div>`;
   }
 
 
@@ -10843,6 +10855,62 @@ function renderServerSettings() {
       try { if (caret != null && el.setSelectionRange) el.setSelectionRange(caret, caret); } catch (e) {}
     }
   }
+}
+
+// ---- Test email (#207) ----
+function ssEmailTestHtml() {
+  const unsaved = Object.keys(SS.edits).some(k => k.startsWith('email.'));
+  const result = SS.emailTest
+    ? `<div class="ss-email-test-result ${SS.emailTest.ok ? 'ss-email-ok' : 'ss-https-warn'}">${escapeHtml(SS.emailTest.text)}</div>`
+    : '';
+  return `<div class="ss-email-test">
+    <div class="settings-field-label">Send a test email</div>
+    <div class="settings-field-hint" id="ss-email-test-hint">${escapeHtml(ssEmailTestHint(unsaved))}</div>
+    <div class="ss-email-test-row">
+      <input type="email" id="ss-email-test-to" class="settings-input" placeholder="you@example.com" value="${escapeHtml(SS.emailTestTo || '')}" data-on-input="ssEmailTestInput" data-input-args='[{"$": "value"}]' autocomplete="email">
+      <button class="btn btn-sm" id="ss-email-test-send" data-on-click="ssSendTestEmail"${unsaved || SS.emailSending ? ' disabled' : ''}><i data-lucide="send"></i> ${SS.emailSending ? 'Sending…' : 'Send test email'}</button>
+    </div>
+    ${result}
+  </div>`;
+}
+
+// After an edit: the test uses what is saved, so it waits until changes are saved
+function ssRefreshEmailTest() {
+  const unsaved = Object.keys(SS.edits).some(k => k.startsWith('email.'));
+  const btn = document.getElementById('ss-email-test-send');
+  if (btn) btn.disabled = unsaved || !!SS.emailSending;
+  const hint = document.getElementById('ss-email-test-hint');
+  if (hint) hint.textContent = ssEmailTestHint(unsaved);
+}
+
+function ssEmailTestHint(unsaved) {
+  return `Uses the saved settings${unsaved ? ': save your changes first' : ''}. Leave the address empty to send it to your own account's address.`;
+}
+
+function ssEmailTestInput(value) {
+  SS.emailTestTo = value;
+}
+
+async function ssSendTestEmail() {
+  if (SS.emailSending) return;
+  SS.emailSending = true;
+  SS.emailTest = null;
+  renderServerSettings();
+  try {
+    const resp = await fetch('/api/admin/email/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to: (SS.emailTestTo || '').trim() || null }),
+    });
+    const text = await resp.text();
+    let msg = text;
+    try { const j = JSON.parse(text); msg = j.message || j.error || text; } catch (_) {}
+    SS.emailTest = { ok: resp.ok, text: msg || (resp.ok ? 'Sent.' : `Sending failed (${resp.status})`) };
+  } catch (e) {
+    SS.emailTest = { ok: false, text: `Sending failed: ${e.message}` };
+  }
+  SS.emailSending = false;
+  renderServerSettings();
 }
 
 // ---- HTTPS status (#210) ----
@@ -10939,6 +11007,7 @@ function ssRefreshRow(key) {
     bindActions(label);
     if (window.lucide) lucide.createIcons({ root: label });
   }
+  if (key.startsWith('email.')) ssRefreshEmailTest();
   ssRenderFooter();
 }
 

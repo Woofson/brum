@@ -175,6 +175,22 @@ Each setting as it is called in Server Settings, its name in `config.toml`, and 
 | PAM service | `[auth]` `pam_service` | `login` |
 | Let guests look around without signing in | `[auth]` `allow_guest` | off |
 
+### Email
+
+The mail server Brum sends from; see the [Email guide](email.md). Changes apply at once, without a restart.
+
+| Setting | In config.toml | Default |
+| :--- | :--- | :--- |
+| Send email | `[email]` `enabled` | off |
+| Mail server | `[email]` `host` | empty |
+| Port | `[email]` `port` | `587` |
+| Encryption | `[email]` `security` | STARTTLS (`starttls`); also `tls` or `none` |
+| Mail server username | `[email]` `username` | empty |
+| Mail server password | `[email]` `password` | empty |
+| Sender name | `[email]` `from_name` | `Brum` |
+| Sender address | `[email]` `from_address` | empty |
+| Brum's public address | `[email]` `public_url` | empty |
+
 ### Single sign-on
 
 | Setting | In config.toml | Default |

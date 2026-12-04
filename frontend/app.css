@@ -18681,6 +18681,11 @@ input[type="checkbox"]:checked::after,
 .ss-https-status { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin: 2px 12px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-dark); font-size: 12px; color: var(--text-muted); }
 .ss-https-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .ss-https-line > i, .ss-https-line > svg { width: 14px; height: 14px; margin-right: 4px; }
+.ss-email-test { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin: 6px 12px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-dark); }
+.ss-email-test-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ss-email-test-row .settings-input { flex: 1 1 220px; min-width: 0; }
+.ss-email-test-result { font-size: 12px; word-break: break-word; }
+.ss-email-ok { color: #34d399; }
 .ss-https-on strong { color: #34d399; }
 .ss-https-off strong { color: #f87171; }
 .ss-https-warn { color: #fbbf24; }
