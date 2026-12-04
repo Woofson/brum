@@ -994,6 +994,7 @@ var App = {
   ],
   clipboard: null,
   dblclickUpDir: localStorage.getItem('cd_dblclick_up') !== 'false',
+  dblclickUpTouch: localStorage.getItem('cd_dblclick_up_touch') !== 'false',
   showParentDir: localStorage.getItem('cd_show_parent_dir') !== 'false',
   autoOpenTasks: localStorage.getItem('cd_auto_open_tasks') !== 'false',
   taskVerbosity: localStorage.getItem('cd_task_verbosity') || 'detailed',
@@ -2383,6 +2384,7 @@ function getAllUserPreferences() {
     show_parent_dir: App.showParentDir,
     show_global_refresh: localStorage.getItem('cd_show_global_refresh') === 'true',
     dblclick_up: App.dblclickUpDir,
+    dblclick_up_touch: App.dblclickUpTouch,
     auto_open_tasks: App.autoOpenTasks,
     task_verbosity: App.taskVerbosity,
     trash_enabled: App.trashEnabled,
@@ -2711,6 +2713,12 @@ function applyAllUserPreferences(prefs) {
     localStorage.setItem('cd_dblclick_up', prefs.dblclick_up ? 'true' : 'false');
     const dbCb = document.getElementById('setting-dblclick-up');
     if (dbCb) dbCb.checked = App.dblclickUpDir;
+  }
+  if (prefs.dblclick_up_touch !== undefined) {
+    App.dblclickUpTouch = !!prefs.dblclick_up_touch;
+    localStorage.setItem('cd_dblclick_up_touch', prefs.dblclick_up_touch ? 'true' : 'false');
+    const dbtCb = document.getElementById('setting-dblclick-up-touch');
+    if (dbtCb) dbtCb.checked = App.dblclickUpTouch;
   }
   if (prefs.auto_open_tasks !== undefined) {
     App.autoOpenTasks = !!prefs.auto_open_tasks;
@@ -4854,9 +4862,14 @@ function createPaneElement(pane, index) {
   if (content) {
     content.ondblclick = (e) => {
       if (e.target.closest('thead, th, .col-header, .col-resizer, tr.file-row, .grid-gallery-card, .compact-list-item, .pane-tree-sidebar, .pane-tree-resizer, .pane-trash-banner, .pane-branch-banner, button, input, select, textarea, a, [role="button"], .pane-footer')) return;
-      if (App.dblclickUpDir) {
-        navPaneUp(index);
-      }
+      if (!App.dblclickUpDir) return;
+      // A double tap on a touch screen (the browser turns two taps into a double-click)
+      const fromTouch = Date.now() - (App._lastTouchAt || 0) < 1000;
+      if (fromTouch && !App.dblclickUpTouch) return;
+      // The first tap or click already opened a folder here: the second one is not a request to go back up
+      const pane = App.panes[index];
+      if (pane && Date.now() - (pane._navStartedAt || 0) < 500) return;
+      navPaneUp(index);
     };
     content.oncontextmenu = (e) => {
       e.preventDefault();
@@ -6315,6 +6328,9 @@ async function loadPaneDirectory(paneIndex, targetPath, pushHistory = true, sele
 
   extractAndStoreCredentials(targetPath);
 
+  // Remembered so a double-click arriving right after this move is not read as "go up"
+  if (!backgroundRevalidate) pane._navStartedAt = Date.now();
+
   const prevPath = pane.path;
   // Only go back to the previous folder if it is on the machine this pane now shows
   const prevPathOnThisNode = (pane._pathNodeId || pane.nodeId || 'local') === (pane.nodeId || 'local');
@@ -7118,6 +7134,8 @@ const handleBreadcrumbOutside = (e) => {
 };
 document.addEventListener('click', handleBreadcrumbOutside);
 document.addEventListener('touchstart', handleBreadcrumbOutside);
+// When the last touch happened, to tell a double tap from a mouse double-click
+document.addEventListener('touchstart', () => { App._lastTouchAt = Date.now(); }, { capture: true, passive: true });
 
 async function showBreadcrumbSubfolderDropdown(event, paneIndex, parentDir) {
   if (event && event.stopPropagation) event.stopPropagation();
@@ -27298,6 +27316,16 @@ function openSettingsModal() {
     dblclickCheckbox.onchange = (e) => {
       App.dblclickUpDir = e.target.checked;
       localStorage.setItem('cd_dblclick_up', e.target.checked);
+      queueSaveUserPreferencesToServer();
+    };
+  }
+
+  const dblclickTouchCheckbox = document.getElementById('setting-dblclick-up-touch');
+  if (dblclickTouchCheckbox) {
+    dblclickTouchCheckbox.checked = App.dblclickUpTouch;
+    dblclickTouchCheckbox.onchange = (e) => {
+      App.dblclickUpTouch = e.target.checked;
+      localStorage.setItem('cd_dblclick_up_touch', e.target.checked);
       queueSaveUserPreferencesToServer();
     };
   }
