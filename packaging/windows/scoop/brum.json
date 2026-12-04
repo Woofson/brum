@@ -1,12 +1,12 @@
 {
-    "version": "1.25.1",
+    "version": "1.26.0",
     "description": "Multi-Pane Web Environment (File Commander/Manager) — By Woofson",
     "homepage": "https://github.com/Woofson/brum",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/Woofson/brum/releases/download/v1.25.1/brum-v1.25.1-windows-x86_64.zip",
-            "hash": "65b648b964f6872d4001d9ec8fb66fa22f0d952dd489ae81d556d56a916a26ff"
+            "url": "https://github.com/Woofson/brum/releases/download/v1.26.0/brum-v1.26.0-windows-x86_64.zip",
+            "hash": "71261cd823115cf41f7e7cd17b6f3f3913a1e978b3a98be7f21592727562372e"
         }
     },
     "bin": "brum.exe",
