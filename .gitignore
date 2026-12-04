@@ -35,6 +35,8 @@ session.db*
 .env.*
 *.env
 *.pem
+# Throwaway test certificates for the HTTPS tests (not secret, see their README)
+!tests/fixtures/tls/*.pem
 *.key
 *.p12
 *.pfx
