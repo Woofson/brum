@@ -3,8 +3,8 @@
 //! sign in through single sign-on (OIDC) get 2FA from their identity provider.
 
 use axum::{
-    extract::{ConnectInfo, State},
-    http::{HeaderMap, StatusCode},
+    extract::{ConnectInfo, Path as AxumPath, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::Response,
     Json,
 };
@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::auth::User;
-use crate::server::auth_handlers::{account_guard_key, account_guard_try, login_response};
+use crate::server::auth_handlers::{account_guard_key, account_guard_try, is_request_secure_peer, login_response};
 use crate::server::middleware::{extract_claims_or_local, resolve_client_ip};
 use crate::server::AppState;
 
@@ -21,6 +21,58 @@ type ApiResult<T> = Result<T, (StatusCode, String)>;
 /// Accounts that use Brum's own 2FA: all but single sign-on accounts
 pub fn uses_brum_2fa(user: &User) -> bool {
     user.auth_source.as_deref() != Some("oidc")
+}
+
+// ---------------- Remembered browsers ----------------
+
+/// The cookie that lets this browser skip the code for one account (one per account and Brum)
+fn device_cookie_name(headers: &HeaderMap, username: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let user = hex::encode(Sha256::digest(username.trim().to_lowercase().as_bytes()));
+    let own = crate::server::session_cookie::cookie_name(headers);
+    format!("brum_device_{}_{}", own.trim_start_matches("brum_session_"), &user[..12])
+}
+
+/// This browser's remembered-device key for the account, if it has one
+pub fn device_key(headers: &HeaderMap, username: &str) -> Option<String> {
+    let wanted = format!("{}=", device_cookie_name(headers, username));
+    headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|pair| pair.trim().strip_prefix(&wanted).map(|v| v.trim().to_string()))
+}
+
+/// Whether this browser may skip the code for the account
+pub fn device_remembered(state: &AppState, headers: &HeaderMap, username: &str) -> bool {
+    state.auth.device_remembered(username, device_key(headers, username).as_deref())
+}
+
+/// A short description of the browser, from its User-Agent, for the device list
+fn device_label(headers: &HeaderMap) -> String {
+    let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let browser = if ua.contains("Edg/") { "Edge" }
+        else if ua.contains("OPR/") { "Opera" }
+        else if ua.contains("Firefox/") { "Firefox" }
+        else if ua.contains("Chrome/") || ua.contains("Chromium/") { "Chrome" }
+        else if ua.contains("Safari/") { "Safari" }
+        else { "Browser" };
+    let os = if ua.contains("Android") { "Android" }
+        else if ua.contains("iPhone") || ua.contains("iPad") { "iOS" }
+        else if ua.contains("Windows") { "Windows" }
+        else if ua.contains("Mac OS") { "macOS" }
+        else if ua.contains("CrOS") { "ChromeOS" }
+        else if ua.contains("Linux") { "Linux" }
+        else { "unknown system" };
+    format!("{browser} on {os}")
+}
+
+fn attach_device_cookie(resp: &mut Response, headers: &HeaderMap, username: &str, key: &str, days: u32, secure: bool) {
+    let value = format!(
+        "{}={}; Path=/api/auth; HttpOnly; SameSite=Strict; Max-Age={}{}",
+        device_cookie_name(headers, username), key, days as u64 * 86400, if secure { "; Secure" } else { "" }
+    );
+    if let Ok(hv) = HeaderValue::from_str(&value) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
 }
 
 /// Wrong codes allowed per account before a pause
@@ -90,6 +142,9 @@ async fn check_password(state: &AppState, username: &str, password: &str) -> Api
 pub struct LoginCodeRequest {
     pub challenge: String,
     pub code: String,
+    /// "Remember this device" was ticked
+    #[serde(default)]
+    pub remember: bool,
 }
 
 pub async fn handle_login_code(
@@ -116,7 +171,21 @@ pub async fn handle_login_code(
     user.resolve_avatar();
     let token = state.auth.generate_login(&user, true)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create token: {}", e)))?;
-    Ok(login_response(&state, &headers, peer_addr, token, user))
+    let username = user.username.clone();
+    let mut resp = login_response(&state, &headers, peer_addr, token, user);
+    // "Remember this device": the browser keeps a random key in a protected cookie
+    let days = state.auth.session_rules().remember_2fa_days;
+    if payload.remember && days > 0 {
+        match state.auth.remember_device(&username, &device_label(&headers)) {
+            Ok(key) => {
+                let secure = is_request_secure_peer(&headers, peer_addr, &state.config.server.trusted_proxies);
+                attach_device_cookie(&mut resp, &headers, &username, &key, days, secure);
+                crate::tools::activity::record(&username, "device remembered for two-factor", &device_label(&headers), &format!("{days} days"), true);
+            }
+            Err(e) => tracing::warn!("Could not remember the device: {}", e),
+        }
+    }
+    Ok(resp)
 }
 
 // ---------------- One's own 2FA ----------------
@@ -126,10 +195,13 @@ pub async fn handle_two_factor_status(State(state): State<AppState>, headers: He
     let available = state.config.server.enable_auth && !state.config.server.standalone
         && state.auth.get_user_by_username(&claims.sub).ok().flatten().is_some_and(|u| uses_brum_2fa(&u));
     let tf = state.auth.two_factor(&claims.sub);
+    let rules = state.auth.session_rules();
     Ok(Json(json!({
         "available": available,
         "enabled": tf.enabled(),
         "recovery_codes_left": if tf.enabled() { tf.recovery.len() } else { 0 },
+        "required": available && rules.requires_2fa(&claims.role),
+        "remember_days": rules.remember_2fa_days,
     })))
 }
 
@@ -187,9 +259,13 @@ pub async fn handle_two_factor_disable(State(state): State<AppState>, headers: H
     if !state.auth.two_factor_enabled(&user.username) {
         return Err((StatusCode::BAD_REQUEST, "Two-factor authentication is not on.".into()));
     }
+    if state.auth.session_rules().requires_2fa(&user.role) {
+        return Err((StatusCode::FORBIDDEN, "Your administrator requires two-factor authentication for your account, so it cannot be turned off.".into()));
+    }
     check_password(&state, &user.username, &payload.password).await?;
     check_code_guarded(&state, &user.username, &payload.code, "turning two-factor authentication off")?;
     state.auth.disable_two_factor(&user.username).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.auth.forget_devices(&user.username, None);
     crate::tools::activity::record(&user.username, "two-factor authentication turned off", "", "", true);
     Ok(Json(json!({ "enabled": false })))
 }
@@ -207,3 +283,78 @@ pub async fn handle_two_factor_recovery_codes(State(state): State<AppState>, hea
     Ok(Json(json!({ "recovery_codes": codes })))
 }
 
+
+// ---------------- Remembered browsers of one's own account ----------------
+
+pub async fn handle_list_devices(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<serde_json::Value>> {
+    let claims = extract_claims_or_local(&state, &headers)?;
+    let devices: Vec<_> = state.auth.list_remembered_devices(&claims.sub).into_iter()
+        .map(|(id, label, created, used)| json!({ "id": id, "label": label, "remembered_at": created, "last_used_at": used }))
+        .collect();
+    Ok(Json(json!({ "remember_days": state.auth.session_rules().remember_2fa_days, "devices": devices })))
+}
+
+pub async fn handle_forget_device(State(state): State<AppState>, headers: HeaderMap, AxumPath(id): AxumPath<i64>) -> ApiResult<Json<serde_json::Value>> {
+    let claims = extract_claims_or_local(&state, &headers)?;
+    let n = state.auth.forget_devices(&claims.sub, Some(id));
+    if n == 0 {
+        return Err((StatusCode::NOT_FOUND, "That device is not remembered.".into()));
+    }
+    crate::tools::activity::record(&claims.sub, "remembered device forgotten", "", "one device", true);
+    Ok(Json(json!({ "forgotten": n })))
+}
+
+pub async fn handle_forget_all_devices(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<serde_json::Value>> {
+    let claims = extract_claims_or_local(&state, &headers)?;
+    let n = state.auth.forget_devices(&claims.sub, None);
+    crate::tools::activity::record(&claims.sub, "remembered device forgotten", "", &format!("all ({n})"), true);
+    Ok(Json(json!({ "forgotten": n })))
+}
+
+// ---------------- Admin ----------------
+
+fn require_admin(state: &AppState, headers: &HeaderMap) -> ApiResult<crate::auth::Claims> {
+    let claims = extract_claims_or_local(state, headers)?;
+    if claims.role != "admin" {
+        return Err((StatusCode::FORBIDDEN, "Only administrators can do this.".into()));
+    }
+    Ok(claims)
+}
+
+/// Who has 2FA, for the user list and the list of accounts without it
+pub async fn handle_two_factor_accounts(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<serde_json::Value>> {
+    require_admin(&state, &headers)?;
+    let with = state.auth.two_factor_usernames();
+    let rules = state.auth.session_rules();
+    let users = state.auth.list_users().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let accounts: Vec<_> = users.iter().map(|u| {
+        let available = uses_brum_2fa(u);
+        json!({
+            "username": u.username,
+            "available": available,
+            "enabled": with.contains(&u.username),
+            "required": available && rules.requires_2fa(&u.role),
+            "disabled": u.is_disabled,
+            "remembered_devices": state.auth.list_remembered_devices(&u.username).len(),
+        })
+    }).collect();
+    let without: Vec<_> = users.iter()
+        .filter(|u| !u.is_disabled && uses_brum_2fa(u) && !with.contains(&u.username))
+        .map(|u| u.username.clone())
+        .collect();
+    Ok(Json(json!({ "accounts": accounts, "without": without })))
+}
+
+/// Turns off someone's 2FA (lost phone); also forgets their remembered browsers and ends their logins
+pub async fn handle_reset_user_two_factor(State(state): State<AppState>, headers: HeaderMap, AxumPath(username): AxumPath<String>) -> ApiResult<Json<serde_json::Value>> {
+    let claims = require_admin(&state, &headers)?;
+    if !state.auth.two_factor_enabled(&username) && state.auth.list_remembered_devices(&username).is_empty() {
+        return Err((StatusCode::BAD_REQUEST, format!("{username} has no two-factor authentication to reset.")));
+    }
+    state.auth.reset_two_factor(&username).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    crate::tools::activity::record(&claims.sub, "two-factor authentication reset", &username, "their logins ended", true);
+    let again = if state.auth.session_rules().requires_2fa(
+        &state.auth.get_user_by_username(&username).ok().flatten().map(|u| u.role).unwrap_or_default(),
+    ) { " They set it up again at their next sign-in." } else { "" };
+    Ok(Json(json!({ "message": format!("Two-factor authentication is off for {username}, and their logins have ended.{again}") })))
+}

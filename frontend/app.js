@@ -96,6 +96,7 @@ const BRUM_ACTION_SELECTOR = BRUM_ACTION_EVENTS
 const BRUM_ACTIONS = new Set([
   'cancelLoginCodeStep', 'startTwoFactorSetup', 'confirmTwoFactorSetup', 'cancelTwoFactorSetup', 'copyRecoveryCodes',
   'downloadRecoveryCodes', 'finishRecoveryCodes', 'showTwoFactorConfirm', 'submitTwoFactorConfirm', 'cancelTwoFactorConfirm',
+  'forgetRememberedDevice', 'resetUserTwoFactor',
   'fleetManualForm', 'fleetManualCancel', 'fleetManualSave',
   'ssMoveFromFile',
   'fleetMoveFromFile',
@@ -3553,6 +3554,12 @@ async function checkAuthAndLoad() {
         document.documentElement.classList.remove('auth-pending-login', 'auth-pending-lock', 'auth-verifying');
         document.documentElement.classList.add('auth-ready');
         showPasswordRequired();
+        return;
+      }
+      if (App.user.two_factor_setup_required) {
+        document.documentElement.classList.remove('auth-pending-login', 'auth-pending-lock', 'auth-verifying');
+        document.documentElement.classList.add('auth-ready');
+        showTwoFactorRequired();
         return;
       }
 
@@ -11249,6 +11256,24 @@ function downloadAdminActivity() {
   a.remove();
 }
 
+async function resetUserTwoFactor(username) {
+  const ok = await showConfirmDialog({
+    title: 'Reset two-factor authentication',
+    subtitle: username,
+    message: `This turns off two-factor authentication for ${username} (for example after a lost phone), forgets their remembered devices and ends all their logins. If their role requires it, they set it up again at their next sign-in.`,
+    confirmText: 'Reset 2FA',
+    icon: 'smartphone',
+    type: 'danger'
+  });
+  if (!ok) return;
+  const resp = await fetch(`/api/auth/users/${encodeURIComponent(username)}/2fa/reset`, { method: 'POST' });
+  const text = (await resp.text().catch(() => '')).trim();
+  let msg = text;
+  try { msg = JSON.parse(text).message || text; } catch (_) {}
+  showToast(msg || (resp.ok ? 'Reset.' : 'Could not reset.'), resp.ok ? 'success' : 'error');
+  if (resp.ok) loadUsersTable();
+}
+
 async function loadUsersTable() {
   const container = document.getElementById('users-cards-container') || document.getElementById('users-table-body');
   if (!container) return;
@@ -11260,6 +11285,12 @@ async function loadUsersTable() {
       fetch('/api/auth/users', { headers: {} }),
       fetch('/api/storage/roots', { headers: {} })
     ]);
+    // Who has two-factor authentication (#206)
+    const tfMap = {};
+    try {
+      const tfRes = await fetch('/api/auth/2fa/accounts');
+      if (tfRes.ok) ((await tfRes.json()).accounts || []).forEach(a => { tfMap[a.username] = a; });
+    } catch (_) {}
 
     if (usersRes.ok) {
       const users = await usersRes.json();
@@ -11331,6 +11362,8 @@ async function loadUsersTable() {
                   <div class="admin-user-name-row">
                     <span class="admin-user-name">${safeUname}</span>
                     ${formatUserAuthBadge(u)}
+                    ${tfMap[u.username]?.enabled ? '<span class="tf-user-badge on" title="Two-factor authentication is on">2FA</span>'
+                      : (tfMap[u.username]?.required ? '<span class="tf-user-badge missing" title="Required for this role; set up at the next sign-in">2FA missing</span>' : '')}
                   </div>
                   <div class="admin-user-sub">${escapeHtml(u.email || (u.nickname ? `@${u.nickname}` : 'System user account'))}</div>
                 </div>
@@ -11345,6 +11378,9 @@ async function loadUsersTable() {
                 ${passwordElsewhereReason(u) ? '' : `<button type="button" class="btn btn-sm" style="height: 28px; padding: 0 10px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px;" data-on-click="openPasswordReset" data-click-args="${actionArgs(u.username)}" title="Reset this account's password">
                   <i data-lucide="key-round" style="width: 12px; height: 12px;"></i> Reset password
                 </button>`}
+                ${tfMap[u.username]?.enabled ? `<button type="button" class="btn btn-sm" style="height: 28px; padding: 0 10px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px;" data-on-click="resetUserTwoFactor" data-click-args="${actionArgs(u.username)}" title="Turn off two-factor authentication (lost phone); ends this person's logins">
+                  <i data-lucide="smartphone" style="width: 12px; height: 12px;"></i> Reset 2FA
+                </button>` : ''}
                 <button type="button" class="btn btn-accent btn-sm" style="height: 28px; padding: 0 10px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px;" data-on-click="saveUserRbac" data-click-args="${actionArgs(u.username)}" title="Save RBAC & Roots">
                   <i data-lucide="save" style="width: 12px; height: 12px;"></i> Save
                 </button>
@@ -22603,23 +22639,57 @@ async function saveRequiredPassword() {
 }
 
 // ---- Two-factor authentication card, Settings -> Account (#206) ----
-const twoFactorUi = { status: null, setup: null, codes: null, confirm: null };
+const twoFactorUi = { status: null, setup: null, codes: null, confirm: null, devices: [], bodyId: 'settings-2fa-body', forced: false };
+
+// The admin requires 2FA and this account has none yet: the setup box is all there is (#206)
+async function showTwoFactorRequired() {
+  const box = document.getElementById('tf-required');
+  if (!box) return;
+  twoFactorUi.bodyId = 'tf-required-body';
+  twoFactorUi.forced = true;
+  twoFactorUi.status = { available: true, enabled: false, recovery_codes_left: 0, required: true };
+  twoFactorUi.codes = null;
+  twoFactorUi.confirm = null;
+  box.style.display = 'flex';
+  if (window.lucide) lucide.createIcons({ root: box });
+  await startTwoFactorSetup();
+}
+
+async function loadRememberedDevices() {
+  twoFactorUi.devices = [];
+  if (!twoFactorUi.status?.enabled || !(twoFactorUi.status?.remember_days > 0)) return;
+  try {
+    const resp = await fetch('/api/auth/2fa/devices');
+    if (resp.ok) twoFactorUi.devices = (await resp.json()).devices || [];
+  } catch (_) {}
+}
+
+async function forgetRememberedDevice(id) {
+  const all = id === 'all';
+  const resp = await fetch(all ? '/api/auth/2fa/devices/forget-all' : `/api/auth/2fa/devices/${encodeURIComponent(id)}`, { method: all ? 'POST' : 'DELETE' });
+  if (!resp.ok) { renderTwoFactorCard((await resp.text().catch(() => '')).trim() || 'Could not forget the device.', false); return; }
+  await loadRememberedDevices();
+  renderTwoFactorCard(all ? 'All remembered devices forgotten.' : 'Device forgotten.', true);
+}
 
 async function prepareTwoFactorCard() {
   const card = document.getElementById('settings-2fa-card');
   if (!card) return;
   if (App.isStandalone || !App.signedIn) { card.style.display = 'none'; return; }
+  twoFactorUi.bodyId = 'settings-2fa-body';
+  twoFactorUi.forced = false;
   try {
     const resp = await fetch('/api/auth/2fa');
     twoFactorUi.status = resp.ok ? await resp.json() : null;
   } catch (_) { twoFactorUi.status = null; }
   card.style.display = twoFactorUi.status ? '' : 'none';
+  await loadRememberedDevices();
   renderTwoFactorCard();
 }
 
 function renderTwoFactorCard(message, ok) {
-  const body = document.getElementById('settings-2fa-body');
-  const badge = document.getElementById('settings-2fa-badge');
+  const body = document.getElementById(twoFactorUi.bodyId);
+  const badge = twoFactorUi.forced ? null : document.getElementById('settings-2fa-badge');
   const st = twoFactorUi.status;
   if (!body || !st) return;
   if (badge) {
@@ -22650,7 +22720,7 @@ function renderTwoFactorCard(message, ok) {
           <input type="text" id="tf-setup-code" class="settings-input" autocomplete="one-time-code" inputmode="numeric" placeholder="123456" data-keydown-key="Enter" data-on-keydown="confirmTwoFactorSetup" style="max-width: 160px;">
           <div class="tf-actions" style="margin-top: 2px;">
             <button type="button" class="btn btn-sm btn-accent" data-on-click="confirmTwoFactorSetup"><i data-lucide="check"></i> Turn on</button>
-            <button type="button" class="btn btn-sm btn-outline" data-on-click="cancelTwoFactorSetup">Cancel</button>
+            ${twoFactorUi.forced ? '' : '<button type="button" class="btn btn-sm btn-outline" data-on-click="cancelTwoFactorSetup">Cancel</button>'}
           </div>
         </div>
       </div>`;
@@ -22667,11 +22737,19 @@ function renderTwoFactorCard(message, ok) {
       </div>`;
   } else if (st.enabled) {
     const left = st.recovery_codes_left;
-    html = `<p class="settings-field-hint">Two-factor authentication is on. Recovery codes left: <strong>${left}</strong>${left <= 3 ? ' (time to make new ones)' : ''}.</p>
+    const when = t => t ? new Date(t * 1000).toLocaleDateString() : '';
+    const devices = (twoFactorUi.devices || []).map(d => `<div class="tf-device">
+        <div><div>${escapeHtml(d.label)}</div><div class="tf-device-when">Remembered ${escapeHtml(when(d.remembered_at))} · last used ${escapeHtml(when(d.last_used_at))}</div></div>
+        <button type="button" class="btn btn-sm btn-outline" data-on-click="forgetRememberedDevice" data-click-args="${actionArgs(String(d.id))}">Forget</button>
+      </div>`).join('');
+    html = `<p class="settings-field-hint">Two-factor authentication is on. Recovery codes left: <strong>${left}</strong>${left <= 3 ? ' (time to make new ones)' : ''}.${st.required ? ' Your administrator requires it for your account.' : ''}</p>
       <div class="tf-actions">
         <button type="button" class="btn btn-sm btn-outline" data-on-click="showTwoFactorConfirm" data-click-args='["codes"]'><i data-lucide="refresh-cw"></i> New recovery codes</button>
-        <button type="button" class="btn btn-sm btn-outline" data-on-click="showTwoFactorConfirm" data-click-args='["disable"]'><i data-lucide="shield-off"></i> Turn off</button>
-      </div>`;
+        ${st.required ? '' : `<button type="button" class="btn btn-sm btn-outline" data-on-click="showTwoFactorConfirm" data-click-args='["disable"]'><i data-lucide="shield-off"></i> Turn off</button>`}
+      </div>
+      ${devices ? `<div class="settings-field-label" style="margin-top: 12px;">Devices that skip the code:</div>
+        <div class="tf-devices">${devices}</div>
+        <div class="tf-actions"><button type="button" class="btn btn-sm btn-outline" data-on-click="forgetRememberedDevice" data-click-args='["all"]'>Forget all devices</button></div>` : ''}`;
   } else {
     html = `<div class="tf-actions" style="margin-top: 0;">
         <button type="button" class="btn btn-sm btn-accent" data-on-click="startTwoFactorSetup"><i data-lucide="shield-check"></i> Set up two-factor authentication</button>
@@ -22741,6 +22819,8 @@ function downloadRecoveryCodes() {
 
 function finishRecoveryCodes() {
   twoFactorUi.codes = null;
+  // Set up because the admin asked: start the page with full access now
+  if (twoFactorUi.forced) { location.reload(); return; }
   renderTwoFactorCard();
 }
 
@@ -26355,9 +26435,27 @@ async function loadAdminSecuritySettings() {
       elLoginNote.style.display = s.login_hours_from ? '' : 'none';
     }
     if (elPrevent) elPrevent.checked = !!s.lock_prevented_by_tasks;
+    // Two-factor rules (#206)
+    const roles = Array.isArray(s.require_2fa_roles) ? s.require_2fa_roles : [];
+    document.querySelectorAll('#tf-rules-card .tf-role').forEach(el => { el.checked = roles.includes(el.value); });
+    const elUnlock = document.getElementById('setting-lock-requires-2fa');
+    if (elUnlock) elUnlock.checked = !!s.lock_requires_2fa;
+    setSelectValue(document.getElementById('setting-remember-2fa-days'), s.remember_2fa_days || 0, d => d ? `${d} days` : 'Off (always ask)');
+    loadTwoFactorWithout();
   } catch (e) {
     console.warn('Failed to load security settings:', e);
   }
+}
+
+async function loadTwoFactorWithout() {
+  const el = document.getElementById('tf-without-list');
+  if (!el) return;
+  try {
+    const resp = await fetch('/api/auth/2fa/accounts');
+    if (!resp.ok) { el.textContent = ''; return; }
+    const data = await resp.json();
+    el.textContent = data.without?.length ? data.without.join(', ') : 'None: every account that can use it has it on.';
+  } catch (_) { el.textContent = ''; }
 }
 
 async function saveAdminSecuritySettings() {
@@ -26371,7 +26469,10 @@ async function saveAdminSecuritySettings() {
     auto_lock_enabled: document.getElementById('setting-autolock-enabled')?.checked ?? true,
     auto_lock_minutes: num('setting-autolock-minutes', 15),
     session_timeout_hours: num('setting-session-hours', 8),
-    lock_prevented_by_tasks: document.getElementById('setting-autolock-prevent-tasks')?.checked ?? true
+    lock_prevented_by_tasks: document.getElementById('setting-autolock-prevent-tasks')?.checked ?? true,
+    require_2fa_roles: Array.from(document.querySelectorAll('#tf-rules-card .tf-role:checked')).map(el => el.value),
+    lock_requires_2fa: !!document.getElementById('setting-lock-requires-2fa')?.checked,
+    remember_2fa_days: num('setting-remember-2fa-days', 0)
   };
 
   try {
@@ -26383,6 +26484,7 @@ async function saveAdminSecuritySettings() {
     if (resp.ok) {
       App.securitySettings = { ...current, ...payload };
       showToast('Saved. Already in use.', 'success');
+      loadTwoFactorWithout();
     } else {
       const msg = (await resp.text().catch(() => '')).trim();
       showToast(msg || 'Could not save these settings', 'error');
@@ -26800,8 +26902,14 @@ function applyTheme(themeId, skipSync = false) {
 }
 
 // ---- Sign-in code step (#206) ----
-function showLoginCodeStep(challenge) {
+function showLoginCodeStep(challenge, rememberDays) {
   App.loginChallenge = challenge;
+  const rememberRow = document.getElementById('login-2fa-remember-row');
+  if (rememberRow) rememberRow.style.display = rememberDays > 0 ? '' : 'none';
+  const rememberBox = document.getElementById('login-2fa-remember');
+  if (rememberBox) rememberBox.checked = false;
+  const rememberText = document.getElementById('login-2fa-remember-text');
+  if (rememberText) rememberText.textContent = `Remember this device for ${rememberDays} days`;
   const err = document.getElementById('login-error');
   if (err) err.style.display = 'none';
   ['login-username', 'login-password'].forEach(id => {
@@ -26889,14 +26997,16 @@ async function handleLoginSubmit() {
     const resp = await fetch(challenge ? '/api/auth/login/2fa' : '/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...COOKIE_SESSION_HEADERS },
-      body: JSON.stringify(challenge ? { challenge, code } : { username: u, password: p })
+      body: JSON.stringify(challenge
+        ? { challenge, code, remember: !!document.getElementById('login-2fa-remember')?.checked }
+        : { username: u, password: p })
     });
     console.log('[Brum Auth] Login response status:', resp.status);
 
     if (resp.ok) {
       loginData = await resp.json();
       if (loginData && loginData.two_factor_required) {
-        showLoginCodeStep(loginData.challenge);
+        showLoginCodeStep(loginData.challenge, Number(loginData.remember_days) || 0);
         loginData = null;
         return;
       }
@@ -26975,6 +27085,11 @@ async function handleLoginSubmit() {
     if (loginData.must_change_password) {
       if (App.user) App.user.must_change_password = true;
       showPasswordRequired();
+      return;
+    }
+    // The admin requires 2FA for this account: set it up first (#206)
+    if (loginData.two_factor_setup_required) {
+      showTwoFactorRequired();
       return;
     }
 

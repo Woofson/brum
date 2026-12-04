@@ -3132,6 +3132,60 @@
               </div>
             </div>
 
+            <!-- Two-factor authentication rules (#206) -->
+            <div class="settings-group-card" id="tf-rules-card">
+              <div class="settings-card-header">
+                <h4 class="settings-section-title">
+                  <i data-lucide="smartphone"></i> Two-Factor Authentication
+                </h4>
+              </div>
+              <p class="settings-card-desc">A code from an authenticator app after the password. People turn it on in Settings → Account; here you decide who must use it. Single sign-on accounts get it from their identity service.</p>
+
+              <div class="settings-field">
+                <label class="settings-field-label">Required for:</label>
+                <div style="display: flex; gap: 14px; flex-wrap: wrap;">
+                  <label class="tf-role-check"><input type="checkbox" class="tf-role" value="admin"> Administrators</label>
+                  <label class="tf-role-check"><input type="checkbox" class="tf-role" value="user"> Standard users</label>
+                  <label class="tf-role-check"><input type="checkbox" class="tf-role" value="readonly"> Read-only users</label>
+                </div>
+                <div class="settings-field-hint">People in these roles set it up at their next sign-in, and cannot turn it off.</div>
+              </div>
+
+              <div style="display: flex; flex-direction: column; gap: 4px;">
+                <label class="settings-checkbox-row">
+                  <input type="checkbox" id="setting-lock-requires-2fa">
+                  <div>
+                    <strong>Ask for a code when unlocking</strong>
+                    <div class="settings-field-hint">For people with two-factor authentication on, the lock screen asks for the code too.</div>
+                  </div>
+                </label>
+              </div>
+
+              <div class="settings-grid-2col">
+                <div class="settings-field">
+                  <label class="settings-field-label" for="setting-remember-2fa-days">Remember a device for:</label>
+                  <select id="setting-remember-2fa-days" class="settings-select">
+                    <option value="0">Off (always ask)</option>
+                    <option value="7">7 days</option>
+                    <option value="30">30 days</option>
+                    <option value="90">90 days</option>
+                  </select>
+                  <div class="settings-field-hint">People may tick "Remember this device" and skip the code on that browser. Turning this off forgets every remembered device.</div>
+                </div>
+              </div>
+
+              <div class="settings-field">
+                <label class="settings-field-label">Accounts without two-factor authentication:</label>
+                <div id="tf-without-list" class="settings-field-hint">Loading…</div>
+              </div>
+
+              <div style="margin-top: 4px;">
+                <button type="button" class="btn btn-accent btn-sm" data-on-click="saveAdminSecuritySettings" style="height: 28px; display: inline-flex; align-items: center; gap: 5px;">
+                  <i data-lucide="check" style="width: 13px; height: 13px;"></i> Save
+                </button>
+              </div>
+            </div>
+
           </div>
 
           <!-- Admin Tab 5: Master config.toml Editor -->
@@ -5908,6 +5962,22 @@
     </form>
   </div>
 
+  <!-- Two-factor authentication required by the admin (#206) -->
+  <div id="tf-required" role="dialog" aria-modal="true" aria-labelledby="tf-required-title" style="display: none; position: fixed; inset: 0; z-index: 100000; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.6); backdrop-filter: blur(4px); padding: 16px; overflow-y: auto;">
+    <div class="modal-box" style="width: 100%; max-width: 560px;">
+      <div class="modal-header">
+        <span id="tf-required-title"><i data-lucide="smartphone" style="width: 15px; height: 15px; vertical-align: -2px;"></i> Set up two-factor authentication</span>
+      </div>
+      <div class="modal-body">
+        <p style="margin: 0 0 4px; color: var(--text-muted); font-size: 13px;">Your administrator asks for a code from an authenticator app on your phone (Aegis, 2FAS, Google Authenticator, 1Password and others) when you sign in. Set it up to continue.</p>
+        <div id="tf-required-body"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn modal-action-btn" data-on-click="handleLogoutOrExit">Log out</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-overlay login-screen-overlay" id="login-modal">
     <!-- Top-Left Corner Branding Logo (Mobile / Tablet) -->
     <div class="login-corner-brand">
@@ -5956,6 +6026,7 @@
             <div class="login-input-wrapper">
               <input type="text" id="login-2fa-code" class="login-input" autocomplete="one-time-code" inputmode="numeric" spellcheck="false" placeholder="6-digit code or a recovery code">
             </div>
+            <label class="login-2fa-remember" id="login-2fa-remember-row" style="display: none;"><input type="checkbox" id="login-2fa-remember"> <span id="login-2fa-remember-text">Remember this device</span></label>
             <div class="login-2fa-hint">Lost your phone? Type one of your recovery codes instead.</div>
             <div class="login-2fa-hint"><a href="#" id="login-2fa-start-over" data-on-click="cancelLoginCodeStep" data-click-prevent>Start over with another account</a></div>
           </div>

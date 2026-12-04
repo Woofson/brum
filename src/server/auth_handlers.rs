@@ -24,6 +24,9 @@ pub struct LoginResponse {
     /// The account must choose a new password before anything else (#205)
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub must_change_password: bool,
+    /// The admin requires 2FA for this account and it must be set up before anything else (#206)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub two_factor_setup_required: bool,
 }
 
 pub async fn handle_oidc_config(State(state): State<AppState>) -> Json<crate::auth::oidc::OidcPublicConfig> {
@@ -185,8 +188,10 @@ pub(super) fn login_response(state: &AppState, headers: &HeaderMap, peer_addr: O
     let max_age_secs = state.auth.login_hours() * 3600;
     let secure = is_request_secure_peer(headers, peer_addr, &state.config.server.trusted_proxies);
     let body_token = if session_cookie::wants_cookie_only(headers) { String::new() } else { token.clone() };
-    let must_change_password = state.config.server.enable_auth && !state.config.server.standalone && state.auth.must_change_password(&user.username);
-    let mut resp = Json(LoginResponse { token: body_token, user, must_change_password }).into_response();
+    let login_on = state.config.server.enable_auth && !state.config.server.standalone;
+    let must_change_password = login_on && state.auth.must_change_password(&user.username);
+    let two_factor_setup_required = login_on && state.auth.verify_token(&token).is_ok_and(|c| state.auth.needs_two_factor_setup(&c));
+    let mut resp = Json(LoginResponse { token: body_token, user, must_change_password, two_factor_setup_required }).into_response();
     session_cookie::attach_login_cookie(resp.headers_mut(), headers, &token, max_age_secs, secure);
     resp
 }
@@ -295,9 +300,20 @@ pub async fn handle_login(
             tracing::info!(username = %user.username, is_pam = user.is_pam, role = %user.role, "User successfully authenticated");
             // #206: with 2FA on, the right password leads to the code step, not to a login
             if crate::server::two_factor_handlers::uses_brum_2fa(&user) && state.auth.two_factor_enabled(&user.username) {
+                // A browser remembered after an earlier code skips it, while the admin allows that
+                if crate::server::two_factor_handlers::device_remembered(&state, &headers, &user.username) {
+                    let token = state.auth.generate_login(&user, true).map_err(|e| {
+                        (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create token: {}", e))
+                    })?;
+                    return Ok(make_login_response(token, user));
+                }
                 let challenge = state.auth.make_two_factor_challenge(&user.username)
                     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to start the code step: {}", e)))?;
-                return Ok(Json(serde_json::json!({ "two_factor_required": true, "challenge": challenge })).into_response());
+                return Ok(Json(serde_json::json!({
+                    "two_factor_required": true,
+                    "challenge": challenge,
+                    "remember_days": state.auth.session_rules().remember_2fa_days,
+                })).into_response());
             }
             let token = state.auth.generate_token(&user).map_err(|e| {
                 (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create token: {}", e))
@@ -376,6 +392,11 @@ pub async fn handle_get_me(
         body["session_rules"] = serde_json::to_value(state.auth.session_rules()).unwrap_or_default();
         body["two_factor_available"] = serde_json::Value::Bool(crate::server::two_factor_handlers::uses_brum_2fa(&user));
         body["two_factor_enabled"] = serde_json::Value::Bool(state.auth.two_factor_enabled(&user.username));
+        if let Ok(claims) = crate::server::middleware::extract_claims_or_local(&state, &headers) {
+            if state.auth.needs_two_factor_setup(&claims) {
+                body["two_factor_setup_required"] = serde_json::Value::Bool(true);
+            }
+        }
     }
     Ok(Json(body))
 }
@@ -948,7 +969,19 @@ pub async fn handle_unlock_session(
             state.rate_limiter.reset(&rate_key);
             state.rate_limiter.reset(&account_guard_key(&uname));
             tracing::info!("Session unlocked successfully for user '{}'", user.username);
+            let has_2fa = crate::server::two_factor_handlers::uses_brum_2fa(&user) && state.auth.two_factor_enabled(&user.username);
+            let remembered = has_2fa && crate::server::two_factor_handlers::device_remembered(&state, &headers, &user.username);
             if let Some((claims, token)) = live_login.as_ref().filter(|(c, _)| c.sub.eq_ignore_ascii_case(&user.username)) {
+                // The admin may ask for the code on the lock screen too (#206)
+                if has_2fa && !remembered && state.auth.session_rules().lock_requires_2fa {
+                    let code = payload.code.as_deref().map(str::trim).unwrap_or("");
+                    if code.is_empty() {
+                        return Ok((StatusCode::UNAUTHORIZED, Json(serde_json::json!({
+                            "error": "Enter the code from your authenticator app.", "code": "two_factor_required"
+                        }))).into_response());
+                    }
+                    crate::server::two_factor_handlers::check_code_guarded(&state, &user.username, code, "unlock")?;
+                }
                 state.auth.unlock_session(claims);
                 let mut body = serde_json::json!({ "success": true, "message": "Session unlocked", "user": user });
                 if !session_cookie::wants_cookie_only(&headers) {
@@ -957,16 +990,15 @@ pub async fn handle_unlock_session(
                 return Ok(Json(body).into_response());
             }
             // The login ended, so this is a sign-in: with 2FA on it needs the code too (#206)
-            let mut mfa = false;
-            if crate::server::two_factor_handlers::uses_brum_2fa(&user) && state.auth.two_factor_enabled(&user.username) {
+            let mut mfa = remembered;
+            if has_2fa && !remembered {
                 let code = payload.code.as_deref().map(str::trim).unwrap_or("");
                 if code.is_empty() {
                     return Ok((StatusCode::UNAUTHORIZED, Json(serde_json::json!({
                         "error": "Enter the code from your authenticator app.", "code": "two_factor_required"
                     }))).into_response());
                 }
-                crate::server::two_factor_handlers::check_code_guarded(&state, &user.username, code, "unlock")
-                    .map_err(|(st, msg)| (st, msg))?;
+                crate::server::two_factor_handlers::check_code_guarded(&state, &user.username, code, "unlock")?;
                 mfa = true;
             }
             let new_token = state.auth.generate_login(&user, mfa).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -1101,12 +1133,15 @@ pub async fn handle_update_security_settings(
     state.auth.set_session_rules(&rules)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not save: {}", e)))?;
     let detail = format!(
-        "sign-ins last {} h; lock when idle: {} after {} min; sign out when idle: {}; wait for copies: {}",
+        "sign-ins last {} h; lock when idle: {} after {} min; sign out when idle: {}; wait for copies: {}; 2FA required for: {}; code on unlock: {}; remember devices: {}",
         rules.login_hours,
         if rules.auto_lock_enabled { "on" } else { "off" },
         rules.lock_minutes,
         if rules.idle_signout_hours == 0 { "never".to_string() } else { format!("after {} h", rules.idle_signout_hours) },
         if rules.lock_waits_for_copies { "yes" } else { "no" },
+        if rules.require_2fa_roles.is_empty() { "nobody".to_string() } else { rules.require_2fa_roles.join(", ") },
+        if rules.lock_requires_2fa { "yes" } else { "no" },
+        if rules.remember_2fa_days == 0 { "off".to_string() } else { format!("{} days", rules.remember_2fa_days) },
     );
     crate::tools::activity::record(&claims.sub, "sign-in rules changed", "", &detail, true);
     Ok(Json(serde_json::json!({ "success": true, "message": "Saved. Already in use." })))

@@ -337,6 +337,13 @@ fn allowed_before_new_password(path: &str, method: &axum::http::Method) -> bool 
         || (method == axum::http::Method::GET && matches!(path, "/api/config" | "/api/user/preferences"))
 }
 
+/// What an account that must set up 2FA may still do (#206): set it up, sign out, and what the
+/// page needs to show the setup box
+fn allowed_before_two_factor_setup(path: &str, method: &axum::http::Method) -> bool {
+    matches!(path, "/api/auth/2fa" | "/api/auth/2fa/setup" | "/api/auth/2fa/enable" | "/api/auth/lock" | "/api/auth/activity")
+        || allowed_before_new_password(path, method)
+}
+
 /// What a locked login may still do (#206): unlock, sign out, lock again, and what the page
 /// needs to show the lock screen
 fn allowed_while_locked(path: &str) -> bool {
@@ -608,6 +615,17 @@ pub async fn auth_middleware(
                 Json(serde_json::json!({
                     "error": "You must choose a new password before continuing",
                     "code": "password_change_required"
+                })),
+            ));
+        }
+        // #206: an account whose role must use 2FA sets it up first. API tokens of such an account
+        // wait too; a login made with a code on another Fleet machine already has a second factor.
+        if !must_change && !is_pub && !allowed_before_two_factor_setup(&path, req.method()) && state.auth.needs_two_factor_setup(&claims) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "Set up two-factor authentication before continuing",
+                    "code": "two_factor_setup_required"
                 })),
             ));
         }

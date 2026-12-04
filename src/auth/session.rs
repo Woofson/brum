@@ -33,11 +33,28 @@ pub struct SessionRules {
     /// Wait with locking while the user has copies or moves running
     #[serde(rename = "lock_prevented_by_tasks")]
     pub lock_waits_for_copies: bool,
+    /// Roles whose accounts must use two-factor authentication (#206 step 3)
+    pub require_2fa_roles: Vec<String>,
+    /// Also ask for the code when unlocking the lock screen
+    pub lock_requires_2fa: bool,
+    /// Days a browser may skip the code after "remember this device"; 0 = off
+    pub remember_2fa_days: u32,
 }
+
+pub const ROLES: [&str; 3] = ["admin", "user", "readonly"];
 
 impl Default for SessionRules {
     fn default() -> Self {
-        Self { login_hours: 72, auto_lock_enabled: true, lock_minutes: 15, idle_signout_hours: 8, lock_waits_for_copies: true }
+        Self {
+            login_hours: 72,
+            auto_lock_enabled: true,
+            lock_minutes: 15,
+            idle_signout_hours: 8,
+            lock_waits_for_copies: true,
+            require_2fa_roles: Vec::new(),
+            lock_requires_2fa: false,
+            remember_2fa_days: 0,
+        }
     }
 }
 
@@ -55,7 +72,17 @@ impl SessionRules {
         if self.idle_signout_hours as u64 > MAX_LOGIN_HOURS {
             return Err(format!("Signing out when idle must be between 0 (never) and {MAX_LOGIN_HOURS} hours"));
         }
+        if let Some(r) = self.require_2fa_roles.iter().find(|r| !ROLES.contains(&r.as_str())) {
+            return Err(format!("Unknown role '{r}'"));
+        }
+        if self.remember_2fa_days > 90 {
+            return Err("Remembering a device must be between 0 (off) and 90 days".into());
+        }
         Ok(())
+    }
+
+    pub fn requires_2fa(&self, role: &str) -> bool {
+        self.require_2fa_roles.iter().any(|r| r.eq_ignore_ascii_case(role))
     }
 }
 
@@ -240,5 +267,12 @@ mod tests {
         assert!(SessionRules { login_hours: 0, ..rules() }.validate().is_err());
         assert!(SessionRules { lock_minutes: 0, ..rules() }.validate().is_err());
         assert!(SessionRules { idle_signout_hours: 0, ..rules() }.validate().is_ok());
+        assert!(SessionRules { require_2fa_roles: vec!["root".into()], ..rules() }.validate().is_err());
+        assert!(SessionRules { remember_2fa_days: 91, ..rules() }.validate().is_err());
+        let r = SessionRules { require_2fa_roles: vec!["admin".into()], ..rules() };
+        assert!(r.requires_2fa("admin") && !r.requires_2fa("user"));
+        // Rules saved before step 3 load with the new parts off
+        let old: SessionRules = serde_json::from_str(r#"{"login_hours":24}"#).unwrap();
+        assert!(old.require_2fa_roles.is_empty() && !old.lock_requires_2fa && old.remember_2fa_days == 0);
     }
 }

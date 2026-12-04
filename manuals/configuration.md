@@ -514,9 +514,24 @@ With two-factor authentication on, signing in asks for a 6-digit code from an au
 * **Signing in**: after the right password Brum asks for the code; a recovery code works there too. **Start over with another account** goes back to the password.
 * **New recovery codes** and **Turn off** ask for your password and a current code (or a recovery code). New codes replace the old ones.
 * **Each code works once**, and the phone's clock may be off by up to 30 seconds. After 5 wrong codes in a row Brum pauses code tries for that account for a few minutes.
-* **Unlocking the lock screen** asks only for the password while the login still works. A login that has ended needs the code again, like any sign-in.
-* **Fleet**: a login made on another Fleet machine without a code is refused on a machine where the account has two-factor authentication on. Sign in on that machine directly, or turn it on on the machine you sign in to as well. Scheduled Fleet backups are not affected.
-* The secret is stored encrypted with Brum's secret key, and recovery codes only as fingerprints. Turning it on or off, new recovery codes, signing in with a recovery code and refused codes are written to the **Activity Log**.
+* **Unlocking the lock screen** asks only for the password while the login still works, unless an administrator turned on **Ask for a code when unlocking**. A login that has ended needs the code again, like any sign-in.
+* **Remember this device**: when an administrator allows it, the code step has a tick box. Ticked, that browser skips the code for the number of days the administrator chose (7, 30 or 90). The card in **Settings → Account** lists the remembered devices with **Forget** and **Forget all devices**. A password change, turning two-factor authentication off, an administrator reset or ending all logins forgets them too.
+* **Fleet**: a login made on another Fleet machine without a code is refused on a machine where the account has two-factor authentication on, or where it is required for the account's role. Sign in on that machine directly, or turn it on on the machine you sign in to as well. Scheduled Fleet backups are not affected.
+* The secret is stored encrypted with Brum's secret key, and recovery codes and remembered devices only as fingerprints. Turning it on or off, new recovery codes, signing in with a recovery code, remembering and forgetting devices, administrator resets and refused codes are written to the **Activity Log**.
+
+### Rules for administrators
+
+**Admin Control Panel → Security & Safety → Two-Factor Authentication**. Saved rules apply at once.
+
+| Setting | Default | What it does |
+|---|---|---|
+| Required for | nobody | Administrators, standard users and/or read-only users must use it. Someone in such a role without it can only set it up after signing in (scripts using their API tokens are refused until then). They cannot turn it off. |
+| Ask for a code when unlocking | off | People with two-factor authentication on type a code on the lock screen as well as the password. A remembered device skips it. |
+| Remember a device for | off | Lets people tick **Remember this device** at the code step. Turning it off forgets every remembered device. |
+
+The card also lists the active accounts that do not use two-factor authentication yet. In **Users**, accounts with it show a **2FA** badge, and accounts that need it but have not set it up show **2FA missing**.
+
+**Lost phone**: **Users → Reset 2FA** on that person's card turns their two-factor authentication off, forgets their remembered devices and ends all their logins. If their role requires it, they set it up again at their next sign-in.
 
 ## Browser Login Cookie
 

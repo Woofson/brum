@@ -483,6 +483,21 @@ impl AuthManager {
             [],
         )?;
 
+        // Browsers that may skip the 2FA code for a while ("remember this device", #206). Only a
+        // fingerprint of the browser's key is kept; the key lives in a protected cookie.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS trusted_devices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL,
+                key_hash TEXT NOT NULL UNIQUE,
+                label TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                last_used_at INTEGER NOT NULL,
+                session_gen INTEGER NOT NULL
+            )",
+            [],
+        )?;
+
         // Locked logins (#206): kept so a restart does not unlock them
         conn.execute(
             "CREATE TABLE IF NOT EXISTS locked_sessions (
@@ -1361,6 +1376,7 @@ impl AuthManager {
         let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
         let affected = conn.execute("DELETE FROM users WHERE username = ?1", params![username])?;
         conn.execute("DELETE FROM two_factor WHERE username = ?1", params![username])?;
+        conn.execute("DELETE FROM trusted_devices WHERE username = ?1", params![username])?;
         Self::bump_session_generation(&conn, username)?;
         self.invalidate_user_cache(username);
         Ok(affected > 0)
@@ -1951,7 +1967,10 @@ impl AuthManager {
         }
         // #206: a login made on another Fleet machine without a second factor does not get in
         // where this account has 2FA on
-        if !made_here && claims.token_id.is_none() && !claims.mfa && self.two_factor_enabled(&claims.sub) {
+        if !made_here && claims.token_id.is_none() && !claims.mfa
+            && (self.two_factor_enabled(&claims.sub)
+                || (self.sessions.rules().requires_2fa(&db_role) && !self.is_single_sign_on(&claims.sub)))
+        {
             return Err("This machine asks for a two-factor code for this account. Sign in on it directly, or turn on two-factor authentication where you signed in.".into());
         }
         if claims.token_id.is_none() {
@@ -2447,6 +2466,103 @@ impl AuthManager {
         }
     }
 
+    /// Whether the account signs in through single sign-on (its identity service handles 2FA)
+    pub fn is_single_sign_on(&self, username: &str) -> bool {
+        self.get_read_conn().ok().and_then(|conn| {
+            conn.query_row("SELECT password_hash FROM users WHERE username = ?1", params![username], |r| r.get::<_, String>(0)).optional().ok().flatten()
+        }).is_some_and(|h| h == "OIDC_MANAGED")
+    }
+
+    /// The admin requires 2FA for this account's role and it is not set up yet: the login can do
+    /// nothing but set it up (a login made with a code on another Fleet machine already has one)
+    pub fn needs_two_factor_setup(&self, claims: &Claims) -> bool {
+        let rules = self.sessions.rules();
+        !claims.mfa && rules.requires_2fa(&claims.role) && !self.two_factor_enabled(&claims.sub) && !self.is_single_sign_on(&claims.sub)
+    }
+
+    /// Names of the accounts with 2FA on
+    pub fn two_factor_usernames(&self) -> std::collections::HashSet<String> {
+        let Ok(conn) = self.get_read_conn() else { return Default::default() };
+        let Ok(mut stmt) = conn.prepare("SELECT username FROM two_factor WHERE secret IS NOT NULL AND secret != ''") else { return Default::default() };
+        stmt.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    /// An admin turns off someone's 2FA (lost phone): also forgets their remembered browsers and
+    /// ends all their logins
+    pub fn reset_two_factor(&self, username: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        {
+            let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+            conn.execute("DELETE FROM two_factor WHERE username = ?1", params![username])?;
+            conn.execute("DELETE FROM trusted_devices WHERE username = ?1", params![username])?;
+        }
+        self.end_all_sessions(username)
+    }
+
+    // ---- Remembered browsers ----
+
+    fn device_key_hash(key: &str) -> String {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(key.trim().as_bytes()))
+    }
+
+    /// Remembers this browser; returns the key to keep in its cookie
+    pub fn remember_device(&self, username: &str, label: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        use rand::RngCore;
+        let mut raw = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut raw);
+        let key = hex::encode(raw);
+        let generation = self.session_generation(username)?;
+        let now = Utc::now().timestamp();
+        let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "INSERT INTO trusted_devices (username, key_hash, label, created_at, last_used_at, session_gen) VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+            params![username, Self::device_key_hash(&key), label, now, generation],
+        )?;
+        Ok(key)
+    }
+
+    /// Whether this browser's key lets the account skip the code: the admin setting is on, the
+    /// browser was remembered within that many days, and the account's logins were not ended
+    /// since (password change, reset, disabled).
+    pub fn device_remembered(&self, username: &str, key: Option<&str>) -> bool {
+        let days = self.sessions.rules().remember_2fa_days;
+        let Some(key) = key.map(str::trim).filter(|k| k.len() >= 32) else { return false };
+        if days == 0 {
+            return false;
+        }
+        let Ok(generation) = self.session_generation(username) else { return false };
+        let since = Utc::now().timestamp() - days as i64 * 86400;
+        let Ok(conn) = self.db.lock() else { return false };
+        conn.execute(
+            "UPDATE trusted_devices SET last_used_at = ?4 WHERE username = ?1 AND key_hash = ?2 AND created_at >= ?3 AND session_gen = ?5",
+            params![username, Self::device_key_hash(key), since, Utc::now().timestamp(), generation],
+        ).map(|n| n == 1).unwrap_or(false)
+    }
+
+    /// The account's remembered browsers that still count: (id, label, remembered at, last used)
+    pub fn list_remembered_devices(&self, username: &str) -> Vec<(i64, String, i64, i64)> {
+        let days = self.sessions.rules().remember_2fa_days;
+        let Ok(generation) = self.session_generation(username) else { return Vec::new() };
+        let since = Utc::now().timestamp() - days as i64 * 86400;
+        let Ok(conn) = self.get_read_conn() else { return Vec::new() };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, label, created_at, last_used_at FROM trusted_devices
+             WHERE username = ?1 AND created_at >= ?2 AND session_gen = ?3 ORDER BY last_used_at DESC",
+        ) else { return Vec::new() };
+        stmt.query_map(params![username, since, generation], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .map(|rows| rows.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
+    /// Forgets one remembered browser (None: all of them); returns how many
+    pub fn forget_devices(&self, username: &str, id: Option<i64>) -> usize {
+        let Ok(conn) = self.db.lock() else { return 0 };
+        match id {
+            Some(id) => conn.execute("DELETE FROM trusted_devices WHERE username = ?1 AND id = ?2", params![username, id]),
+            None => conn.execute("DELETE FROM trusted_devices WHERE username = ?1", params![username]),
+        }.unwrap_or(0)
+    }
+
     fn challenge_key(&self) -> Vec<u8> {
         use sha2::{Digest, Sha256};
         Sha256::digest(format!("brum-2fa-challenge:{}", self.jwt_secret).as_bytes()).to_vec()
@@ -2497,6 +2613,9 @@ impl AuthManager {
             lock_minutes: get("auto_lock_minutes").and_then(|v| v.parse().ok()).unwrap_or(d.lock_minutes),
             idle_signout_hours: get("session_timeout_hours").and_then(|v| v.parse().ok()).unwrap_or(d.idle_signout_hours),
             lock_waits_for_copies: get("lock_prevented_by_tasks").map(|v| v == "true").unwrap_or(d.lock_waits_for_copies),
+            require_2fa_roles: get("require_2fa_roles").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            lock_requires_2fa: get("lock_requires_2fa").map(|v| v == "true").unwrap_or(d.lock_requires_2fa),
+            remember_2fa_days: get("remember_2fa_days").and_then(|v| v.parse().ok()).unwrap_or(d.remember_2fa_days),
         }
     }
 
@@ -2511,8 +2630,16 @@ impl AuthManager {
                 ("auto_lock_minutes", rules.lock_minutes.to_string()),
                 ("session_timeout_hours", rules.idle_signout_hours.to_string()),
                 ("lock_prevented_by_tasks", rules.lock_waits_for_copies.to_string()),
+                ("require_2fa_roles", serde_json::to_string(&rules.require_2fa_roles)?),
+                ("lock_requires_2fa", rules.lock_requires_2fa.to_string()),
+                ("remember_2fa_days", rules.remember_2fa_days.to_string()),
             ] {
                 conn.execute("INSERT OR REPLACE INTO security_settings (key, value) VALUES (?1, ?2)", params![key, value])?;
+            }
+            // Turning "remember this device" off forgets every remembered browser, so turning
+            // it on again later does not bring old ones back
+            if rules.remember_2fa_days == 0 {
+                conn.execute("DELETE FROM trusted_devices", [])?;
             }
         }
         self.sessions.set_rules(rules.clone());
@@ -4314,6 +4441,12 @@ mod tests {
         // Logins made on b itself follow b's own sign-in, which asked for the code
         let alice_b = b.get_user_by_username("alice").unwrap().unwrap();
         assert!(b.verify_token(&b.generate_token(&alice_b).unwrap()).is_ok());
+        // A role that must use 2FA on b: logins from elsewhere need a code even before alice set it up here
+        b.disable_two_factor("alice").unwrap();
+        b.set_session_rules(&session::SessionRules { require_2fa_roles: vec!["user".into()], ..b.session_rules() }).unwrap();
+        b.invalidate_user_cache("alice");
+        assert!(b.verify_token(&plain).is_err());
+        assert!(b.verify_token(&with_code).is_ok());
         // Deleting the account drops its 2FA
         b.delete_user("alice").unwrap();
         assert!(!b.two_factor_enabled("alice"));

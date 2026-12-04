@@ -18668,3 +18668,11 @@ input[type="checkbox"]:checked::after,
 .tf-status { font-size: 12px; }
 .tf-confirm { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
 @media (max-width: 600px) { .tf-confirm { grid-template-columns: 1fr; } }
+.tf-role-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+.login-2fa-remember { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-muted); margin-top: 8px; cursor: pointer; }
+.tf-devices { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+.tf-device { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius); }
+.tf-device-when { color: var(--text-dim); font-size: 11px; }
+.tf-user-badge { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; margin-left: 4px; }
+.tf-user-badge.on { background: rgba(16, 185, 129, 0.15); color: #34d399; }
+.tf-user-badge.missing { background: rgba(239, 68, 68, 0.15); color: #f87171; }
