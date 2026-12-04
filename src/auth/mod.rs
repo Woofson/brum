@@ -14,6 +14,7 @@ use tracing::info;
 pub mod pam;
 pub mod oidc;
 pub mod session;
+pub mod totp;
 pub mod windows;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,6 +178,42 @@ pub struct Claims {
     /// The admin's login lifetime counts from here, so a shorter lifetime also ends older logins.
     #[serde(default)]
     pub iat: i64,
+    /// Signed in with a second factor (#206), or made by Brum itself for a scheduled job where no
+    /// person signs in. Another Fleet machine where this account has 2FA on refuses logins
+    /// without it, so signing in on a machine without 2FA does not get around it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mfa: bool,
+}
+
+/// The short-lived "password was right, now the code" step of a sign-in with 2FA (#206).
+/// Signed with its own key, so it can never be used as a login.
+#[derive(Debug, Serialize, Deserialize)]
+struct TwoFactorChallenge {
+    sub: String,
+    purpose: String,
+    session_gen: i64,
+    exp: i64,
+}
+
+const CHALLENGE_MINUTES: i64 = 5;
+
+/// A user's two-factor record (#206)
+#[derive(Debug, Default, Clone)]
+pub struct TwoFactor {
+    /// The secret in use (encrypted); None when 2FA is off
+    pub secret: Option<String>,
+    /// A secret being set up, not confirmed yet (encrypted)
+    pub pending: Option<String>,
+    /// Hashes of the recovery codes not used yet
+    pub recovery: Vec<String>,
+    /// Time step of the last accepted code (a code works once)
+    pub last_step: i64,
+}
+
+impl TwoFactor {
+    pub fn enabled(&self) -> bool {
+        self.secret.is_some()
+    }
 }
 
 fn default_allowed_roots_claims() -> Option<String> {
@@ -429,6 +466,19 @@ impl AuthManager {
             "CREATE TABLE IF NOT EXISTS revoked_sessions (
                 sid TEXT PRIMARY KEY,
                 expires_at INTEGER NOT NULL
+            )",
+            [],
+        )?;
+
+        // Two-factor authentication (#206), for Brum accounts and Linux/Windows accounts alike
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS two_factor (
+                username TEXT PRIMARY KEY,
+                secret TEXT,
+                pending TEXT,
+                recovery TEXT NOT NULL DEFAULT '[]',
+                last_step INTEGER NOT NULL DEFAULT 0,
+                enabled_at INTEGER
             )",
             [],
         )?;
@@ -1310,6 +1360,7 @@ impl AuthManager {
     pub fn delete_user(&self, username: &str) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
         let affected = conn.execute("DELETE FROM users WHERE username = ?1", params![username])?;
+        conn.execute("DELETE FROM two_factor WHERE username = ?1", params![username])?;
         Self::bump_session_generation(&conn, username)?;
         self.invalidate_user_cache(username);
         Ok(affected > 0)
@@ -1576,6 +1627,12 @@ impl AuthManager {
     }
 
     pub fn generate_token(&self, user: &User) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        self.generate_login(user, false)
+    }
+
+    /// A login for a user. `mfa`: the second factor was checked (or Brum makes it for a scheduled
+    /// job, where no person signs in), see `Claims::mfa`.
+    pub fn generate_login(&self, user: &User, mfa: bool) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         let expiration = Utc::now()
             .checked_add_signed(Duration::hours(self.sessions.login_hours() as i64))
             .expect("valid timestamp")
@@ -1601,6 +1658,7 @@ impl AuthManager {
             origin: Some(self.machine_id.clone()),
             pwc: self.must_change_password(&user.username),
             iat: Utc::now().timestamp(),
+            mfa,
         };
 
         let token = encode(
@@ -1666,6 +1724,7 @@ impl AuthManager {
             origin: None,
             pwc: false,
             iat: 0,
+            mfa: false,
         };
 
         let raw_token = encode(
@@ -1889,6 +1948,11 @@ impl AuthManager {
 
         if is_disabled {
             return Err("User account is disabled".into());
+        }
+        // #206: a login made on another Fleet machine without a second factor does not get in
+        // where this account has 2FA on
+        if !made_here && claims.token_id.is_none() && !claims.mfa && self.two_factor_enabled(&claims.sub) {
+            return Err("This machine asks for a two-factor code for this account. Sign in on it directly, or turn on two-factor authentication where you signed in.".into());
         }
         if claims.token_id.is_none() {
             // A login made by another Fleet machine carries that machine's count; this machine's
@@ -2267,6 +2331,153 @@ impl AuthManager {
     }
 
     // Security Settings
+    // ---------------- Two-factor authentication (#206) ----------------
+
+    pub fn two_factor(&self, username: &str) -> TwoFactor {
+        let Ok(conn) = self.get_read_conn() else { return TwoFactor::default() };
+        conn.query_row(
+            "SELECT secret, pending, recovery, last_step FROM two_factor WHERE username = ?1",
+            params![username],
+            |r| {
+                let recovery: String = r.get(2)?;
+                Ok(TwoFactor {
+                    secret: r.get::<_, Option<String>>(0)?.filter(|s| !s.is_empty()),
+                    pending: r.get::<_, Option<String>>(1)?.filter(|s| !s.is_empty()),
+                    recovery: serde_json::from_str(&recovery).unwrap_or_default(),
+                    last_step: r.get(3)?,
+                })
+            },
+        ).optional().ok().flatten().unwrap_or_default()
+    }
+
+    pub fn two_factor_enabled(&self, username: &str) -> bool {
+        self.get_read_conn().ok().and_then(|conn| {
+            conn.query_row(
+                "SELECT 1 FROM two_factor WHERE username = ?1 AND secret IS NOT NULL AND secret != ''",
+                params![username],
+                |r| r.get::<_, i64>(0),
+            ).optional().ok().flatten()
+        }).is_some()
+    }
+
+    /// Starts setting up 2FA: keeps the new secret (encrypted) until a code confirms it
+    pub fn set_two_factor_pending(&self, username: &str, secret: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute(
+            "INSERT INTO two_factor (username, pending) VALUES (?1, ?2)
+             ON CONFLICT(username) DO UPDATE SET pending = ?2",
+            params![username, crate::secrets::seal(secret)],
+        )?;
+        Ok(())
+    }
+
+    /// The secret being set up, readable
+    pub fn two_factor_pending_secret(&self, username: &str) -> Option<String> {
+        self.two_factor(username).pending.map(|p| crate::secrets::open(&p)).filter(|s| !s.is_empty())
+    }
+
+    /// Turns 2FA on with the confirmed secret; returns the recovery codes to show once
+    pub fn enable_two_factor(&self, username: &str, step: i64) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
+        let (codes, hashes) = totp::generate_recovery_codes();
+        let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+        let changed = conn.execute(
+            "UPDATE two_factor SET secret = pending, pending = NULL, recovery = ?2, last_step = ?3, enabled_at = ?4
+             WHERE username = ?1 AND pending IS NOT NULL",
+            params![username, serde_json::to_string(&hashes)?, step, Utc::now().timestamp()],
+        )?;
+        if changed == 0 {
+            return Err("Start the setup again".into());
+        }
+        Ok(codes)
+    }
+
+    pub fn disable_two_factor(&self, username: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute("DELETE FROM two_factor WHERE username = ?1", params![username])?;
+        Ok(())
+    }
+
+    /// New recovery codes (the old ones stop working); returns them to show once
+    pub fn renew_recovery_codes(&self, username: &str) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
+        let (codes, hashes) = totp::generate_recovery_codes();
+        let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+        conn.execute("UPDATE two_factor SET recovery = ?2 WHERE username = ?1", params![username, serde_json::to_string(&hashes)?])?;
+        Ok(codes)
+    }
+
+    /// Checks a 6-digit code or a recovery code. A code that works is used up. Returns a note
+    /// for the activity log, or why it was refused.
+    pub fn check_second_factor(&self, username: &str, input: &str) -> Result<String, String> {
+        let tf = self.two_factor(username);
+        let Some(sealed) = tf.secret.as_deref() else {
+            return Err("Two-factor authentication is not turned on".into());
+        };
+        let input = input.trim();
+        if input.is_empty() {
+            return Err("Enter the code from your authenticator app".into());
+        }
+        let conn = self.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        if totp::looks_like_recovery_code(input) {
+            let hash = totp::hash_recovery_code(input);
+            let mut left = tf.recovery.clone();
+            let Some(pos) = left.iter().position(|h| *h == hash) else {
+                return Err("That code is not valid".into());
+            };
+            left.remove(pos);
+            conn.execute(
+                "UPDATE two_factor SET recovery = ?2 WHERE username = ?1",
+                params![username, serde_json::to_string(&left).unwrap_or_else(|_| "[]".into())],
+            ).map_err(|e| e.to_string())?;
+            return Ok(format!("recovery code used, {} left", left.len()));
+        }
+        let secret = crate::secrets::open(sealed);
+        if secret.is_empty() {
+            return Err("Brum cannot read the two-factor secret (its encryption key changed). An administrator can reset two-factor authentication for this account.".into());
+        }
+        match totp::verify_code(&secret, input, tf.last_step) {
+            // Only a newer step is saved, so two tries at the same moment cannot both use one code
+            Some(step) => match conn.execute(
+                "UPDATE two_factor SET last_step = ?2 WHERE username = ?1 AND last_step < ?2",
+                params![username, step as i64],
+            ) {
+                Ok(1) => Ok("authenticator code".into()),
+                _ => Err("That code was already used. Wait for the next one.".into()),
+            },
+            None => Err("That code is not valid".into()),
+        }
+    }
+
+    fn challenge_key(&self) -> Vec<u8> {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(format!("brum-2fa-challenge:{}", self.jwt_secret).as_bytes()).to_vec()
+    }
+
+    /// After the right password, for an account with 2FA on: the step that waits for the code
+    pub fn make_two_factor_challenge(&self, username: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        let claims = TwoFactorChallenge {
+            sub: username.to_string(),
+            purpose: "2fa".into(),
+            session_gen: self.session_generation(username)?,
+            exp: (Utc::now() + Duration::minutes(CHALLENGE_MINUTES)).timestamp(),
+        };
+        Ok(encode(&Header::default(), &claims, &EncodingKey::from_secret(&self.challenge_key()))?)
+    }
+
+    /// The account of a valid challenge. It ends early when the account's logins were ended
+    /// (password changed, disabled, 2FA reset) in between.
+    pub fn verify_two_factor_challenge(&self, token: &str) -> Result<String, String> {
+        let expired = || "The sign-in step expired. Please enter your password again.".to_string();
+        let data = decode::<TwoFactorChallenge>(token, &DecodingKey::from_secret(&self.challenge_key()), &Validation::default())
+            .map_err(|_| expired())?;
+        if data.claims.purpose != "2fa" {
+            return Err(expired());
+        }
+        if self.session_generation(&data.claims.sub).map_err(|e| e.to_string())? != data.claims.session_gen {
+            return Err(expired());
+        }
+        Ok(data.claims.sub)
+    }
+
     /// The admin's sign-in and locking rules as they apply right now (#206)
     pub fn session_rules(&self) -> session::SessionRules {
         self.sessions.rules()
@@ -3665,7 +3876,7 @@ mod tests {
         let login = |user: &str, role: &str| {
             let claims = Claims {
                 sub: user.into(), role: role.into(), home_dir: "/elsewhere".into(), is_pam: true,
-                allowed_roots: Some("[\"/elsewhere\"]".into()), token_id: None, exp: Utc::now().timestamp() + 3600, iat: 0,
+                allowed_roots: Some("[\"/elsewhere\"]".into()), token_id: None, exp: Utc::now().timestamp() + 3600, iat: 0, mfa: false,
                 shell: None, session_gen: 0, sid: Some("s1".into()), origin: Some(main.machine_id.clone()), pwc: false,
             };
             main.mint_token_for_claims(&claims).unwrap()
@@ -4081,6 +4292,31 @@ mod tests {
         assert_eq!(fetched.bio, Some("Lead engineer on CommanderDog project.".to_string()));
         assert_eq!(fetched.email, Some("admin@arf.ac".to_string()));
         assert_eq!(fetched.avatar_url, Some("https://assets.arf.ac/avatars/bolt.webp".to_string()));
+    }
+
+    #[test]
+    fn fleet_logins_without_a_code_stay_out_where_2fa_is_on() {
+        let tmp = tempdir().unwrap();
+        let secret = "secret-key-123456789012345678901234";
+        let open = |name: &str| AuthManager::new(&tmp.path().join(name).to_string_lossy(), secret, 24, "builtin", "login", "admin", "admin").unwrap();
+        let (a, b) = (open("a.db"), open("b.db"));
+        let alice_a = a.create_user("alice", "password123", "user", "/home/alice", None).unwrap();
+        b.create_user("alice", "password123", "user", "/home/alice", None).unwrap();
+        let plain = a.generate_login(&alice_a, false).unwrap();
+        let with_code = a.generate_login(&alice_a, true).unwrap();
+        assert!(b.verify_token(&plain).is_ok(), "no 2FA on b: works as before");
+
+        b.set_two_factor_pending("alice", &totp::generate_secret()).unwrap();
+        b.enable_two_factor("alice", 0).unwrap();
+        b.invalidate_user_cache("alice");
+        assert!(b.verify_token(&plain).is_err(), "signed in without a code elsewhere");
+        assert!(b.verify_token(&with_code).is_ok());
+        // Logins made on b itself follow b's own sign-in, which asked for the code
+        let alice_b = b.get_user_by_username("alice").unwrap().unwrap();
+        assert!(b.verify_token(&b.generate_token(&alice_b).unwrap()).is_ok());
+        // Deleting the account drops its 2FA
+        b.delete_user("alice").unwrap();
+        assert!(!b.two_factor_enabled("alice"));
     }
 
     #[test]

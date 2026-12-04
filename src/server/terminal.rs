@@ -142,6 +142,7 @@ pub fn extract_terminal_claims(
                 origin: None,
                 pwc: false,
                 iat: 0,
+                mfa: false,
             });
         }
     } else if !state.config.server.enable_auth || state.config.server.standalone {
@@ -165,6 +166,7 @@ pub fn extract_terminal_claims(
             origin: None,
             pwc: false,
             iat: 0,
+            mfa: false,
         });
     }
 

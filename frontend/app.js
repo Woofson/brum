@@ -94,6 +94,8 @@ const BRUM_ACTION_EVENTS = [
 const BRUM_ACTION_SELECTOR = BRUM_ACTION_EVENTS
   .map(t => `[data-on-${t}], [data-${t}-stop], [data-${t}-prevent], [data-${t}-steps]`).join(', ');
 const BRUM_ACTIONS = new Set([
+  'cancelLoginCodeStep', 'startTwoFactorSetup', 'confirmTwoFactorSetup', 'cancelTwoFactorSetup', 'copyRecoveryCodes',
+  'downloadRecoveryCodes', 'finishRecoveryCodes', 'showTwoFactorConfirm', 'submitTwoFactorConfirm', 'cancelTwoFactorConfirm',
   'fleetManualForm', 'fleetManualCancel', 'fleetManualSave',
   'ssMoveFromFile',
   'fleetMoveFromFile',
@@ -22532,6 +22534,7 @@ function openSettingsAccountTab() {
   if (bioInput) bioInput.value = user.bio || localBio || '';
   if (avUrlInput) avUrlInput.value = user.avatar_url || localAvatar || '';
   preparePasswordCard(user);
+  prepareTwoFactorCard();
 
   const statusEl = document.getElementById('settings-profile-save-status');
   if (statusEl) statusEl.style.display = 'none';
@@ -22597,6 +22600,182 @@ async function saveRequiredPassword() {
   // Start the page again with the new login
   showToast('Password saved.', 'success');
   setTimeout(() => location.reload(), 400);
+}
+
+// ---- Two-factor authentication card, Settings -> Account (#206) ----
+const twoFactorUi = { status: null, setup: null, codes: null, confirm: null };
+
+async function prepareTwoFactorCard() {
+  const card = document.getElementById('settings-2fa-card');
+  if (!card) return;
+  if (App.isStandalone || !App.signedIn) { card.style.display = 'none'; return; }
+  try {
+    const resp = await fetch('/api/auth/2fa');
+    twoFactorUi.status = resp.ok ? await resp.json() : null;
+  } catch (_) { twoFactorUi.status = null; }
+  card.style.display = twoFactorUi.status ? '' : 'none';
+  renderTwoFactorCard();
+}
+
+function renderTwoFactorCard(message, ok) {
+  const body = document.getElementById('settings-2fa-body');
+  const badge = document.getElementById('settings-2fa-badge');
+  const st = twoFactorUi.status;
+  if (!body || !st) return;
+  if (badge) {
+    badge.textContent = st.enabled ? 'On' : 'Off';
+    badge.className = 'badge tf-badge ' + (st.enabled ? 'on' : 'off');
+    badge.style.display = st.available ? '' : 'none';
+  }
+  const note = message ? `<div class="tf-status" style="color: ${ok ? '#34d399' : '#ef4444'}; margin-top: 8px;">${escapeHtml(message)}</div>` : '';
+  let html = '';
+  if (!st.available) {
+    html = '<p class="settings-field-hint">You sign in through single sign-on; two-factor authentication is set up with your sign-in provider.</p>';
+  } else if (twoFactorUi.codes) {
+    html = `<p class="settings-field-hint"><strong>Keep these recovery codes somewhere safe</strong>, away from your phone. Each one works once, instead of a code, if you lose your phone. They are shown only now.</p>
+      <div class="tf-codes" id="tf-recovery-codes">${twoFactorUi.codes.map(c => `<span>${escapeHtml(c)}</span>`).join('')}</div>
+      <div class="tf-actions">
+        <button type="button" class="btn btn-sm btn-outline" data-on-click="copyRecoveryCodes"><i data-lucide="copy"></i> Copy</button>
+        <button type="button" class="btn btn-sm btn-outline" data-on-click="downloadRecoveryCodes"><i data-lucide="download"></i> Download</button>
+        <button type="button" class="btn btn-sm btn-accent" data-on-click="finishRecoveryCodes"><i data-lucide="check"></i> I saved them</button>
+      </div>`;
+  } else if (twoFactorUi.setup) {
+    html = `<div class="tf-setup">
+        <div class="tf-qr">${twoFactorUi.setup.qr_svg || ''}</div>
+        <div class="tf-setup-steps">
+          <div>1. Scan the code with your authenticator app.</div>
+          <div>Or type this key into the app:</div>
+          <div class="tf-secret" id="tf-secret-text">${escapeHtml((twoFactorUi.setup.secret || '').replace(/(.{4})/g, '$1 ').trim())}</div>
+          <div>2. Type the 6-digit code the app shows:</div>
+          <input type="text" id="tf-setup-code" class="settings-input" autocomplete="one-time-code" inputmode="numeric" placeholder="123456" data-keydown-key="Enter" data-on-keydown="confirmTwoFactorSetup" style="max-width: 160px;">
+          <div class="tf-actions" style="margin-top: 2px;">
+            <button type="button" class="btn btn-sm btn-accent" data-on-click="confirmTwoFactorSetup"><i data-lucide="check"></i> Turn on</button>
+            <button type="button" class="btn btn-sm btn-outline" data-on-click="cancelTwoFactorSetup">Cancel</button>
+          </div>
+        </div>
+      </div>`;
+  } else if (twoFactorUi.confirm) {
+    const what = twoFactorUi.confirm === 'disable' ? 'Turn off two-factor authentication' : 'Make new recovery codes (the old ones stop working)';
+    html = `<p class="settings-field-hint">${what}: type your password and a code from your app (or a recovery code).</p>
+      <div class="tf-confirm">
+        <input type="password" id="tf-confirm-password" class="settings-input" autocomplete="current-password" placeholder="Password">
+        <input type="text" id="tf-confirm-code" class="settings-input" autocomplete="one-time-code" inputmode="numeric" placeholder="Code" data-keydown-key="Enter" data-on-keydown="submitTwoFactorConfirm">
+      </div>
+      <div class="tf-actions">
+        <button type="button" class="btn btn-sm ${twoFactorUi.confirm === 'disable' ? 'btn-danger' : 'btn-accent'}" data-on-click="submitTwoFactorConfirm">${twoFactorUi.confirm === 'disable' ? 'Turn off' : 'Make new codes'}</button>
+        <button type="button" class="btn btn-sm btn-outline" data-on-click="cancelTwoFactorConfirm">Cancel</button>
+      </div>`;
+  } else if (st.enabled) {
+    const left = st.recovery_codes_left;
+    html = `<p class="settings-field-hint">Two-factor authentication is on. Recovery codes left: <strong>${left}</strong>${left <= 3 ? ' (time to make new ones)' : ''}.</p>
+      <div class="tf-actions">
+        <button type="button" class="btn btn-sm btn-outline" data-on-click="showTwoFactorConfirm" data-click-args='["codes"]'><i data-lucide="refresh-cw"></i> New recovery codes</button>
+        <button type="button" class="btn btn-sm btn-outline" data-on-click="showTwoFactorConfirm" data-click-args='["disable"]'><i data-lucide="shield-off"></i> Turn off</button>
+      </div>`;
+  } else {
+    html = `<div class="tf-actions" style="margin-top: 0;">
+        <button type="button" class="btn btn-sm btn-accent" data-on-click="startTwoFactorSetup"><i data-lucide="shield-check"></i> Set up two-factor authentication</button>
+      </div>`;
+  }
+  body.innerHTML = html + note;
+  bindActions(body);
+  if (window.lucide) lucide.createIcons({ root: body });
+  const focus = body.querySelector('#tf-setup-code, #tf-confirm-password');
+  if (focus) setTimeout(() => focus.focus(), 50);
+}
+
+async function startTwoFactorSetup() {
+  const resp = await fetch('/api/auth/2fa/setup', { method: 'POST' });
+  if (!resp.ok) { renderTwoFactorCard((await resp.text().catch(() => '')).trim() || 'Could not start the setup.', false); return; }
+  twoFactorUi.setup = await resp.json();
+  renderTwoFactorCard();
+}
+
+function cancelTwoFactorSetup() {
+  twoFactorUi.setup = null;
+  renderTwoFactorCard();
+}
+
+async function confirmTwoFactorSetup() {
+  const code = document.getElementById('tf-setup-code')?.value.trim() || '';
+  if (!code) { renderTwoFactorCard('Type the code from your app.', false); return; }
+  const resp = await fetch('/api/auth/2fa/enable', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code })
+  });
+  if (!resp.ok) {
+    const msg = (await resp.text().catch(() => '')).trim() || 'That code is not valid.';
+    renderTwoFactorCard(msg, false);
+    return;
+  }
+  const data = await resp.json();
+  twoFactorUi.setup = null;
+  twoFactorUi.codes = data.recovery_codes || [];
+  twoFactorUi.status = { ...twoFactorUi.status, enabled: true, recovery_codes_left: twoFactorUi.codes.length };
+  renderTwoFactorCard();
+  showToast('Two-factor authentication is on.', 'success');
+}
+
+function recoveryCodesText() {
+  const host = getHostnameBadgeSettings().rawHostname || location.hostname;
+  return `Brum recovery codes for ${App.user?.username || ''}@${host}\nEach code works once, instead of a code from your app.\n\n${(twoFactorUi.codes || []).join('\n')}\n`;
+}
+
+async function copyRecoveryCodes() {
+  try {
+    await navigator.clipboard.writeText(recoveryCodesText());
+    showToast('Recovery codes copied.', 'success');
+  } catch (_) {
+    showToast('Copying is not allowed here; select the codes and copy them, or use Download.', 'warning');
+  }
+}
+
+function downloadRecoveryCodes() {
+  const blob = new Blob([recoveryCodesText()], { type: 'text/plain' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `brum-recovery-codes-${App.user?.username || 'account'}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+
+function finishRecoveryCodes() {
+  twoFactorUi.codes = null;
+  renderTwoFactorCard();
+}
+
+function showTwoFactorConfirm(what) {
+  twoFactorUi.confirm = what === 'disable' ? 'disable' : 'codes';
+  renderTwoFactorCard();
+}
+
+function cancelTwoFactorConfirm() {
+  twoFactorUi.confirm = null;
+  renderTwoFactorCard();
+}
+
+async function submitTwoFactorConfirm() {
+  const password = document.getElementById('tf-confirm-password')?.value || '';
+  const code = document.getElementById('tf-confirm-code')?.value.trim() || '';
+  if (!password || !code) { renderTwoFactorCard('Type your password and a code.', false); return; }
+  const disable = twoFactorUi.confirm === 'disable';
+  const resp = await fetch(disable ? '/api/auth/2fa/disable' : '/api/auth/2fa/recovery-codes', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, code })
+  });
+  if (!resp.ok) {
+    renderTwoFactorCard((await resp.text().catch(() => '')).trim() || 'That did not work.', false);
+    return;
+  }
+  const data = await resp.json();
+  twoFactorUi.confirm = null;
+  if (disable) {
+    twoFactorUi.status = { ...twoFactorUi.status, enabled: false, recovery_codes_left: 0 };
+    renderTwoFactorCard('Two-factor authentication is off. Signing in needs only your password again.', true);
+  } else {
+    twoFactorUi.codes = data.recovery_codes || [];
+    twoFactorUi.status = { ...twoFactorUi.status, recovery_codes_left: twoFactorUi.codes.length };
+    renderTwoFactorCard();
+  }
 }
 
 function preparePasswordCard(user) {
@@ -25921,6 +26100,11 @@ function lockSession(opts = {}) {
   if (avatarEl) renderAvatarElement(avatarEl, avatar);
   if (passIn) passIn.value = '';
   if (errMsg) errMsg.style.display = 'none';
+  // The code field shows only when unlocking turns out to need it (#206)
+  const lockCodeGroup = document.getElementById('unlock-2fa-group');
+  if (lockCodeGroup) lockCodeGroup.style.display = 'none';
+  const lockCodeIn = document.getElementById('unlock-2fa-code');
+  if (lockCodeIn) lockCodeIn.value = '';
 
   if (lockScreen) {
     randomizeLoginBackground(lockScreen);
@@ -25967,10 +26151,13 @@ async function submitUnlockSession() {
 
     console.log('[Brum Auth] Submitting unlock request for user:', rawUname);
     // 1. Direct unified unlock endpoint (fast path: accepts active or expired token, or username)
+    const codeGroup = document.getElementById('unlock-2fa-group');
+    const codeIn = document.getElementById('unlock-2fa-code');
+    const unlockCode = codeGroup && codeGroup.style.display !== 'none' ? (codeIn?.value.trim() || '') : '';
     const resp = await fetch('/api/auth/unlock', {
       method: 'POST',
       headers: authHeaders,
-      body: JSON.stringify({ password: pass, username: rawUname })
+      body: JSON.stringify({ password: pass, username: rawUname, ...(unlockCode ? { code: unlockCode } : {}) })
     });
     console.log('[Brum Auth] Unlock response status:', resp.status);
 
@@ -25996,6 +26183,16 @@ async function submitUnlockSession() {
     } else if (resp.status === 429) {
       // Too many wrong passwords: show Brum's explanation of the pause
       refusal = (await resp.text().catch(() => '')).trim();
+    } else if (resp.status === 401) {
+      // The login ended, so unlocking signs in again and needs the 2FA code too (#206)
+      const body = await resp.json().catch(() => null);
+      if (body && body.code === 'two_factor_required') {
+        if (codeGroup) codeGroup.style.display = '';
+        refusal = unlockCode ? 'That code is not valid.' : 'Type the code from your authenticator app.';
+        setTimeout(() => codeIn?.focus(), 50);
+      } else if (unlockCode) {
+        refusal = 'That code is not valid.';
+      }
     } else if (resp.status === 404 || resp.status === 400) {
       // 2. Fallback to /api/auth/login only when /api/auth/unlock is missing (an older Brum).
       // Never after a wrong password (401): sending it again counts as one more failed
@@ -26005,8 +26202,9 @@ async function submitUnlockSession() {
         headers: { 'Content-Type': 'application/json', ...COOKIE_SESSION_HEADERS },
         body: JSON.stringify({ username: rawUname, password: pass })
       });
-      if (loginResp.ok) {
-        const data = await loginResp.json();
+      const data = loginResp.ok ? await loginResp.json().catch(() => null) : null;
+      // An older Brum never asks for a code here; a login that wants one is not a success
+      if (data && data.user && !data.two_factor_required) {
         markSignedIn(true);
         App.user = data.user;
         const localAvatar = getLocalProfile('cd_local_avatar');
@@ -26028,6 +26226,10 @@ async function submitUnlockSession() {
     }
 
     if (unlocked) {
+      const codeGroupDone = document.getElementById('unlock-2fa-group');
+      if (codeGroupDone) codeGroupDone.style.display = 'none';
+      const codeInDone = document.getElementById('unlock-2fa-code');
+      if (codeInDone) codeInDone.value = '';
       App.isLocked = false;
       localStorage.removeItem('cd_is_locked');
       document.documentElement.classList.remove('auth-pending-lock', 'auth-pending-login', 'auth-verifying');
@@ -26597,6 +26799,49 @@ function applyTheme(themeId, skipSync = false) {
   }
 }
 
+// ---- Sign-in code step (#206) ----
+function showLoginCodeStep(challenge) {
+  App.loginChallenge = challenge;
+  const err = document.getElementById('login-error');
+  if (err) err.style.display = 'none';
+  ['login-username', 'login-password'].forEach(id => {
+    const group = document.getElementById(id)?.closest('.login-form-group');
+    if (group) group.style.display = 'none';
+  });
+  const group = document.getElementById('login-2fa-group');
+  if (group) group.style.display = '';
+  const codeIn = document.getElementById('login-2fa-code');
+  if (codeIn) { codeIn.value = ''; setTimeout(() => codeIn.focus(), 50); }
+  const label = document.querySelector('#btn-submit-login span');
+  if (label) label.textContent = 'Confirm';
+}
+
+function resetLoginCodeStep() {
+  App.loginChallenge = null;
+  ['login-username', 'login-password'].forEach(id => {
+    const group = document.getElementById(id)?.closest('.login-form-group');
+    if (group) group.style.display = '';
+  });
+  const group = document.getElementById('login-2fa-group');
+  if (group) group.style.display = 'none';
+  const codeIn = document.getElementById('login-2fa-code');
+  if (codeIn) codeIn.value = '';
+  const label = document.querySelector('#btn-submit-login span');
+  if (label) label.textContent = 'Log In';
+}
+
+function cancelLoginCodeStep(message) {
+  resetLoginCodeStep();
+  const pInput = document.getElementById('login-password');
+  if (pInput) { pInput.value = ''; pInput.focus(); }
+  const err = document.getElementById('login-error');
+  if (err) {
+    const text = typeof message === 'string' ? message : '';
+    err.textContent = text;
+    err.style.display = text ? 'block' : 'none';
+  }
+}
+
 async function handleLoginSubmit() {
   if (window._isSubmittingLogin) return;
   window._isSubmittingLogin = true;
@@ -26608,8 +26853,18 @@ async function handleLoginSubmit() {
 
   const u = uInput?.value.trim() || '';
   const p = pInput?.value || '';
+  // Second step of a sign-in with 2FA (#206): the password was right, now the code
+  const challenge = App.loginChallenge || null;
+  const codeIn = document.getElementById('login-2fa-code');
+  const code = codeIn?.value.trim() || '';
+  if (challenge && !code) {
+    window._isSubmittingLogin = false;
+    if (err) { err.style.display = 'block'; err.textContent = 'Type the code from your authenticator app.'; }
+    codeIn?.focus();
+    return;
+  }
 
-  if (!u) {
+  if (!challenge && !u) {
     window._isSubmittingLogin = false;
     if (err) {
       err.style.display = 'block';
@@ -26631,15 +26886,20 @@ async function handleLoginSubmit() {
   console.log('[Brum Auth] Submitting login request for username:', u);
   let loginData = null;
   try {
-    const resp = await fetch('/api/auth/login', {
+    const resp = await fetch(challenge ? '/api/auth/login/2fa' : '/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...COOKIE_SESSION_HEADERS },
-      body: JSON.stringify({ username: u, password: p })
+      body: JSON.stringify(challenge ? { challenge, code } : { username: u, password: p })
     });
     console.log('[Brum Auth] Login response status:', resp.status);
 
     if (resp.ok) {
       loginData = await resp.json();
+      if (loginData && loginData.two_factor_required) {
+        showLoginCodeStep(loginData.challenge);
+        loginData = null;
+        return;
+      }
     } else {
       let errMsg = 'Invalid username or password.';
       try {
@@ -26648,12 +26908,18 @@ async function handleLoginSubmit() {
         try { errJson = JSON.parse(body); } catch (_) {}
         if (errJson && errJson.message) errMsg = errJson.message;
         else if (typeof errJson === 'string') errMsg = errJson;
-        // Brum's own "please wait" notes come as plain text
-        else if (resp.status === 429 && body) errMsg = body;
+        // Brum's own "please wait" notes come as plain text, and so do the code step's (#206)
+        else if ((resp.status === 429 || challenge) && body) errMsg = body;
       } catch (_) {}
       if (err) {
         err.style.display = 'block';
         err.textContent = errMsg;
+      }
+      if (challenge) {
+        // An expired code step starts over with the password
+        if (/expired/i.test(errMsg)) cancelLoginCodeStep(errMsg);
+        else if (codeIn) { codeIn.value = ''; codeIn.focus(); }
+        return;
       }
       if (pInput) {
         pInput.value = '';
@@ -26678,6 +26944,7 @@ async function handleLoginSubmit() {
 
   // Handle post-login rendering and hydration outside the network catch block
   if (loginData && loginData.user) {
+    resetLoginCodeStep();
     markSignedIn(true);
     App.user = loginData.user;
     updateHeaderProfile(App.user);

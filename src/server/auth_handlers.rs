@@ -155,7 +155,7 @@ fn urlencoding_simple(s: &str) -> String {
 }
 
 /// The key for one account's wrong-password count. The login page and the lock screen share it.
-fn account_guard_key(username: &str) -> String {
+pub(super) fn account_guard_key(username: &str) -> String {
     format!("login:user:{}", username.trim().to_lowercase())
 }
 
@@ -163,7 +163,7 @@ fn account_guard_key(username: &str) -> String {
 /// has had too many wrong passwords lately. A correct password clears the count again.
 /// Counting before checking means tries sent at the same moment can't slip past the limit,
 /// so the computer never sees more failed logins than the limit allows.
-fn account_guard_try(state: &AppState, username: &str) -> Result<(), String> {
+pub(super) fn account_guard_try(state: &AppState, username: &str) -> Result<(), String> {
     let (tries, window) = state.auth.wrong_password_limit(username.trim());
     state.rate_limiter
         .check_and_record(&account_guard_key(username), tries, window)
@@ -177,6 +177,18 @@ fn account_guard_try(state: &AppState, username: &str) -> Result<(), String> {
                 if minutes == 1 { "" } else { "s" }
             )
         })
+}
+
+/// The answer to a successful sign-in: the login (as cookie, and in the body unless the page
+/// asked for a cookie-only login) and the account
+pub(super) fn login_response(state: &AppState, headers: &HeaderMap, peer_addr: Option<std::net::SocketAddr>, token: String, user: User) -> axum::response::Response {
+    let max_age_secs = state.auth.login_hours() * 3600;
+    let secure = is_request_secure_peer(headers, peer_addr, &state.config.server.trusted_proxies);
+    let body_token = if session_cookie::wants_cookie_only(headers) { String::new() } else { token.clone() };
+    let must_change_password = state.config.server.enable_auth && !state.config.server.standalone && state.auth.must_change_password(&user.username);
+    let mut resp = Json(LoginResponse { token: body_token, user, must_change_password }).into_response();
+    session_cookie::attach_login_cookie(resp.headers_mut(), headers, &token, max_age_secs, secure);
+    resp
 }
 
 pub async fn handle_login(
@@ -218,15 +230,7 @@ pub async fn handle_login(
         }
     }
 
-    let make_login_response = |token: String, user: User| -> axum::response::Response {
-        let max_age_secs = state.auth.login_hours() * 3600;
-        let secure = is_request_secure_peer(&headers, peer_addr, &state.config.server.trusted_proxies);
-        let body_token = if session_cookie::wants_cookie_only(&headers) { String::new() } else { token.clone() };
-        let must_change_password = state.config.server.enable_auth && !state.config.server.standalone && state.auth.must_change_password(&user.username);
-        let mut resp = Json(LoginResponse { token: body_token, user, must_change_password }).into_response();
-        session_cookie::attach_login_cookie(resp.headers_mut(), &headers, &token, max_age_secs, secure);
-        resp
-    };
+    let make_login_response = |token: String, user: User| login_response(&state, &headers, peer_addr, token, user);
 
     // Standalone / Auth Disabled bypass
     if !state.config.server.enable_auth || state.config.server.standalone {
@@ -289,6 +293,12 @@ pub async fn handle_login(
             state.rate_limiter.reset(&rate_key);
             state.rate_limiter.reset(&user_rate_key);
             tracing::info!(username = %user.username, is_pam = user.is_pam, role = %user.role, "User successfully authenticated");
+            // #206: with 2FA on, the right password leads to the code step, not to a login
+            if crate::server::two_factor_handlers::uses_brum_2fa(&user) && state.auth.two_factor_enabled(&user.username) {
+                let challenge = state.auth.make_two_factor_challenge(&user.username)
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to start the code step: {}", e)))?;
+                return Ok(Json(serde_json::json!({ "two_factor_required": true, "challenge": challenge })).into_response());
+            }
             let token = state.auth.generate_token(&user).map_err(|e| {
                 (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create token: {}", e))
             })?;
@@ -364,6 +374,8 @@ pub async fn handle_get_me(
             body["locked"] = serde_json::Value::Bool(state.auth.is_session_locked(&claims));
         }
         body["session_rules"] = serde_json::to_value(state.auth.session_rules()).unwrap_or_default();
+        body["two_factor_available"] = serde_json::Value::Bool(crate::server::two_factor_handlers::uses_brum_2fa(&user));
+        body["two_factor_enabled"] = serde_json::Value::Bool(state.auth.two_factor_enabled(&user.username));
     }
     Ok(Json(body))
 }
@@ -810,6 +822,9 @@ async fn handle_delete_user_inner(
 pub struct UnlockRequest {
     pub password: String,
     pub username: Option<String>,
+    /// The 2FA code, when unlocking means signing in again (#206)
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 pub async fn handle_unlock_session(
@@ -941,7 +956,20 @@ pub async fn handle_unlock_session(
                 }
                 return Ok(Json(body).into_response());
             }
-            let new_token = state.auth.generate_token(&user).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            // The login ended, so this is a sign-in: with 2FA on it needs the code too (#206)
+            let mut mfa = false;
+            if crate::server::two_factor_handlers::uses_brum_2fa(&user) && state.auth.two_factor_enabled(&user.username) {
+                let code = payload.code.as_deref().map(str::trim).unwrap_or("");
+                if code.is_empty() {
+                    return Ok((StatusCode::UNAUTHORIZED, Json(serde_json::json!({
+                        "error": "Enter the code from your authenticator app.", "code": "two_factor_required"
+                    }))).into_response());
+                }
+                crate::server::two_factor_handlers::check_code_guarded(&state, &user.username, code, "unlock")
+                    .map_err(|(st, msg)| (st, msg))?;
+                mfa = true;
+            }
+            let new_token = state.auth.generate_login(&user, mfa).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             let max_age_secs = state.auth.login_hours() * 3600;
             let secure = is_request_secure_peer(&headers, peer_addr, &state.config.server.trusted_proxies);
             let mut body = serde_json::json!({
@@ -1080,7 +1108,7 @@ pub async fn handle_update_security_settings(
         if rules.idle_signout_hours == 0 { "never".to_string() } else { format!("after {} h", rules.idle_signout_hours) },
         if rules.lock_waits_for_copies { "yes" } else { "no" },
     );
-    crate::tools::activity::record(&claims.sub, "settings.sessions", "", &detail, true);
+    crate::tools::activity::record(&claims.sub, "sign-in rules changed", "", &detail, true);
     Ok(Json(serde_json::json!({ "success": true, "message": "Saved. Already in use." })))
 }
 
@@ -1353,7 +1381,7 @@ async fn handle_change_own_password_inner(
     }
 
     // The new password ended every login, so this browser gets a fresh one
-    let token = state.auth.generate_token(&user).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create token: {e}")))?;
+    let token = state.auth.generate_login(&user, claims.mfa).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create token: {e}")))?;
     let peer_addr = connect_info.map(|ci| ci.0);
     let secure = is_request_secure_peer(&headers, peer_addr, &state.config.server.trusted_proxies);
     let mut body = serde_json::json!({ "success": true, "message": "Password changed." });

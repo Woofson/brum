@@ -197,6 +197,7 @@ pub fn is_public_route(path: &str) -> bool {
         || path == "/api/system/status"
         || path == "/api/config"
         || path == "/api/auth/login"
+        || path == "/api/auth/login/2fa"
         || path == "/api/auth/unlock"
         || path == "/api/auth/oidc/config"
         || path == "/api/auth/oidc/login"
@@ -419,6 +420,7 @@ pub async fn auth_middleware(
                 origin: None,
                 pwc: false,
                 iat: 0,
+                mfa: false,
             };
             req.extensions_mut().insert(claims);
 
@@ -490,6 +492,7 @@ pub async fn auth_middleware(
             origin: None,
             pwc: false,
             iat: 0,
+            mfa: false,
         };
         req.extensions_mut().insert(claims);
         return Ok(next.run(req).await);
@@ -733,6 +736,7 @@ pub fn extract_claims_or_local(
             origin: None,
             pwc: false,
             iat: 0,
+            mfa: false,
         });
     }
 
@@ -1882,6 +1886,7 @@ mod tests {
             origin: None,
             pwc: false,
             iat: 0,
+            mfa: false,
         };
         assert!(rclone_remote_allowed(&user("admin", "[]"), "jotta"));
         assert!(rclone_remote_allowed(&user("user", r#"["remote"]"#), "jotta"));

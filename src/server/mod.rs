@@ -16,6 +16,7 @@ pub mod activity_handlers;
 pub mod pairing_handlers;
 pub mod access_handlers;
 pub mod settings_handlers;
+pub mod two_factor_handlers;
 
 pub use middleware::*;
 pub use auth_handlers::*;
@@ -123,6 +124,12 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/auth/logout", post(handle_logout))
         .route("/api/auth/session", post(handle_adopt_session_cookie))
         .route("/api/auth/unlock", post(handle_unlock_session))
+        .route("/api/auth/login/2fa", post(two_factor_handlers::handle_login_code))
+        .route("/api/auth/2fa", get(two_factor_handlers::handle_two_factor_status))
+        .route("/api/auth/2fa/setup", post(two_factor_handlers::handle_two_factor_setup))
+        .route("/api/auth/2fa/enable", post(two_factor_handlers::handle_two_factor_enable))
+        .route("/api/auth/2fa/disable", post(two_factor_handlers::handle_two_factor_disable))
+        .route("/api/auth/2fa/recovery-codes", post(two_factor_handlers::handle_two_factor_recovery_codes))
         .route("/api/auth/lock", post(auth_handlers::handle_lock_session))
         .route("/api/auth/activity", post(auth_handlers::handle_session_activity))
         .route("/api/auth/security-settings", get(handle_get_security_settings).post(handle_update_security_settings))
@@ -511,6 +518,7 @@ mod tests {
             origin: None,
             pwc: false,
             iat: 0,
+            mfa: false,
         };
 
         // 1. "roots_only" scheme returns None for personal home

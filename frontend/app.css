@@ -18651,3 +18651,20 @@ input[type="checkbox"]:checked::after,
   color: var(--text-dim, var(--text-muted));
   font-family: var(--font-mono);
 }
+
+/* ===== Two-factor authentication (#206) ===== */
+.login-2fa-hint { font-size: 11px; color: var(--text-dim); margin-top: 6px; line-height: 1.5; }
+.login-2fa-hint a { color: var(--accent); }
+.tf-badge { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 4px; }
+.tf-badge.on { background: rgba(16, 185, 129, 0.15); color: #34d399; }
+.tf-badge.off { background: rgba(148, 163, 184, 0.15); color: var(--text-dim); }
+.tf-setup { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin-top: 6px; }
+.tf-qr { width: 168px; height: 168px; background: #fff; border-radius: var(--radius); padding: 6px; flex-shrink: 0; }
+.tf-qr svg { width: 100%; height: 100%; display: block; }
+.tf-setup-steps { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.tf-secret { font-family: 'JetBrainsMono Nerd Font', monospace; font-size: 12px; letter-spacing: 1px; word-break: break-all; background: var(--bg-secondary, rgba(255,255,255,0.04)); border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 8px; user-select: all; }
+.tf-codes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; font-family: 'JetBrainsMono Nerd Font', monospace; font-size: 13px; background: var(--bg-secondary, rgba(255,255,255,0.04)); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; margin: 8px 0; user-select: all; }
+.tf-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+.tf-status { font-size: 12px; }
+.tf-confirm { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+@media (max-width: 600px) { .tf-confirm { grid-template-columns: 1fr; } }

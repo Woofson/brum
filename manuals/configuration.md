@@ -505,6 +505,19 @@ These rules are for Brum's own accounts (made in **Admin → Users**). Accounts 
 * **Admins cannot lock themselves out**: an admin cannot remove their own admin role, disable their own account, or delete it. Another admin can.
 * Password changes, resets and refused tries are written to the **Activity Log**, never the passwords themselves.
 
+## Two-Factor Authentication
+
+With two-factor authentication on, signing in asks for a 6-digit code from an authenticator app on your phone (Aegis, 2FAS, Google Authenticator, 1Password and others) after your password. A password alone is then not enough to get in. It works for Brum's own accounts and for accounts of the computer (Linux or Windows logins). Single sign-on accounts get it from their identity service instead, and standalone Brum has no sign-in to protect.
+
+* **Turning it on**: **Settings → Account → Two-Factor Authentication → Set up**. Scan the QR code with the app (or type the key shown under it), then type the code the app shows. Brum makes the QR code itself; the key never leaves Brum.
+* **Recovery codes**: 10 of them are shown once, right after turning it on, with **Copy** and **Download**. Keep them away from your phone. Each one works once instead of a code, for example when the phone is lost. The card shows how many are left.
+* **Signing in**: after the right password Brum asks for the code; a recovery code works there too. **Start over with another account** goes back to the password.
+* **New recovery codes** and **Turn off** ask for your password and a current code (or a recovery code). New codes replace the old ones.
+* **Each code works once**, and the phone's clock may be off by up to 30 seconds. After 5 wrong codes in a row Brum pauses code tries for that account for a few minutes.
+* **Unlocking the lock screen** asks only for the password while the login still works. A login that has ended needs the code again, like any sign-in.
+* **Fleet**: a login made on another Fleet machine without a code is refused on a machine where the account has two-factor authentication on. Sign in on that machine directly, or turn it on on the machine you sign in to as well. Scheduled Fleet backups are not affected.
+* The secret is stored encrypted with Brum's secret key, and recovery codes only as fingerprints. Turning it on or off, new recovery codes, signing in with a recovery code and refused codes are written to the **Activity Log**.
+
 ## Browser Login Cookie
 
 When you log in from the web page, Brum keeps the login only in a protected cookie (`HttpOnly`, `SameSite=Lax`, and `Secure` over HTTPS). Scripts on the page cannot read it, so it cannot be copied out of the browser even if something unwanted ever ran on the page.

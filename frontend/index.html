@@ -1165,6 +1165,17 @@
               </div>
             </div>
 
+            <div data-nav-title="Two-Factor Authentication" class="settings-group-card web-only-setting server-only-setting" id="settings-2fa-card" style="display: none;">
+              <div class="settings-card-header">
+                <h4 class="settings-section-title">
+                  <i data-lucide="smartphone"></i> Two-Factor Authentication
+                </h4>
+                <span id="settings-2fa-badge" class="badge tf-badge"></span>
+              </div>
+              <p class="settings-card-desc">Signing in asks for a code from an authenticator app on your phone (Aegis, 2FAS, Google Authenticator, 1Password and others) after your password, so a password alone is not enough to get in.</p>
+              <div id="settings-2fa-body"></div>
+            </div>
+
             <div data-nav-title="Sync Between Devices" class="settings-group-card web-only-setting server-only-setting">
               <div class="settings-card-header">
                 <h4 class="settings-section-title">
@@ -5937,6 +5948,17 @@
               <input type="password" id="login-password" class="login-input" autocomplete="current-password" placeholder="Password">
             </div>
           </div>
+          <!-- Two-factor code step (#206): shown after the right password -->
+          <div class="login-form-group" id="login-2fa-group" style="display: none;">
+            <label for="login-2fa-code" class="login-label">
+              <i data-lucide="smartphone" class="login-label-icon"></i> Code from your authenticator app
+            </label>
+            <div class="login-input-wrapper">
+              <input type="text" id="login-2fa-code" class="login-input" autocomplete="one-time-code" inputmode="numeric" spellcheck="false" placeholder="6-digit code or a recovery code">
+            </div>
+            <div class="login-2fa-hint">Lost your phone? Type one of your recovery codes instead.</div>
+            <div class="login-2fa-hint"><a href="#" id="login-2fa-start-over" data-on-click="cancelLoginCodeStep" data-click-prevent>Start over with another account</a></div>
+          </div>
           <div id="login-error" class="login-error-msg" style="display: none;"></div>
           <div id="login-first-note" class="login-first-note" style="display: none;">
             <i data-lucide="key-round" class="login-first-note-icon"></i>
@@ -6831,6 +6853,14 @@
             </label>
             <div class="login-input-wrapper">
               <input type="password" id="unlock-password-input" class="login-input lock-password-input" autocomplete="current-password" placeholder="Enter password to unlock">
+            </div>
+          </div>
+          <div class="login-form-group" id="unlock-2fa-group" style="display: none;">
+            <label for="unlock-2fa-code" class="login-label">
+              <i data-lucide="smartphone" class="login-label-icon"></i> Code from your authenticator app
+            </label>
+            <div class="login-input-wrapper">
+              <input type="text" id="unlock-2fa-code" class="login-input lock-password-input" autocomplete="one-time-code" inputmode="numeric" spellcheck="false" placeholder="6-digit code or a recovery code">
             </div>
           </div>
           <div id="unlock-error-msg" class="login-error-msg lock-error-msg" style="display: none;"></div>
