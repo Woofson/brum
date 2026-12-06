@@ -523,7 +523,8 @@ impl OidcManager {
                     if let (Some(n), Some(e)) = (&key.n, &key.e) {
                         if let Ok(decoding_key) = jsonwebtoken::DecodingKey::from_rsa_components(n, e) {
                             let mut validation = jsonwebtoken::Validation::new(jwt_header.alg);
-                            validation.set_issuer(&[&meta.issuer, meta.issuer.trim_end_matches('/')]);
+                            // Both as &str: older Rust versions (1.90) refuse a mix of &String and &str here
+                            validation.set_issuer(&[meta.issuer.as_str(), meta.issuer.trim_end_matches('/')]);
                             validation.set_audience(&[&self.config.client_id]);
 
                             match jsonwebtoken::decode::<OidcClaims>(id_token, &decoding_key, &validation) {
