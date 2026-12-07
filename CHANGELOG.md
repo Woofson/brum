@@ -5,6 +5,26 @@ All notable changes to **Brum** (formerly CommanderDog) will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.27.0] - 2026-12-07
+
+### Changes
+- **Email: Mail Server Settings and a Test Email (Refs #207)**: Brum can send email through your own mail server or email provider. Set it up in Admin Settings → Server Settings → Email (mail server, port, encryption, sign-in, sender name and address, and Brum's public address for links), then send a test email to check it. Saved changes are used straight away, without a restart. The password is stored encrypted and never shown again. Email is optional: without it, everything works as before. Each Fleet machine has its own email settings. See the new Email manual.
+- **Forgot Password by Email (Refs #207)**: With email set up, the login page offers "Forgot password?" for Brum's own accounts. The emailed link works once and for 30 minutes, ends the account's other logins when used, and asks for the 2FA code if the account uses one. The page never says whether an account or address exists, and requests are limited per account and per address.
+- **Security Notices by Email (Refs #207)**: Accounts with an email address get a short email when their password is changed or reset, two-factor authentication is turned off or reset, new recovery codes are made, or their email address changes (the old address is told, without the new one).
+- **Email Addresses Set by Admins, Confirmed Addresses (Closes #207)**: Admins can set an account's email address in Admin Settings → Users. An address you type in yourself is confirmed with a 6-digit code sent to it; addresses set by an admin, and addresses saved before this version, count as confirmed. Password links only go to confirmed addresses. Admin Settings → Security & Safety → Email Addresses chooses per role whether an address is not needed, reminded about (the default) or required, only while email is set up, and shows which accounts have no (confirmed) address.
+- **Set-Your-Password Links (Refs #207)**: New User can email the new account a link to choose its own password (valid for 72 hours), and Reset password can email a link while the current password keeps working until the link is used.
+- **Admin Settings Tidied Up (Closes #211)**: The Administrator Control Panel is now called Admin Settings and works like Settings. Server Settings is one page, with its parts (Network & Access, HTTPS, Sign-in, Email, ...) listed under it in the sidebar instead of a row of buttons above the settings; clicking one jumps to it. Security & Safety lists its parts the same way. The search box is in the title bar and finds any server setting from every page. Saved settings are not changed.
+- **Easier to Read Settings (Refs #211)**: In Settings and Admin Settings, the explanations under each setting are brighter and slightly larger, with more room between rows; switches that are off are clearly visible; and text boxes and dropdowns have clearer edges. Admin Settings → Users uses normal field names instead of tiny capitals. In both the dark and light themes.
+- **Double-Tap to Go Up Can Be Turned Off on Touch Screens (Refs #209)**: Settings → Panes & Files → Browsing has a new switch, "Double-tap empty space to go up on touch screens" (on by default). Double-clicking with a mouse is not affected.
+
+### Fixes
+- **Double Tap on a Folder Opens It (Fixes #209)**: On touch screens a single tap opens a folder, so a double tap opened it and the second tap went straight back up, leaving the folder you came from highlighted. A tap within half a second after a folder opens no longer goes up.
+- **Builds With Older Rust Versions**: Brum failed to build from source (for example the `brum` package on the Arch User Repository) with Rust versions older than the newest one, in the single sign-on code. It builds again with older versions.
+- **Failed Single Sign-On No Longer Says "Signed In"**: When signing in through single sign-on failed, the page showed the error and also a "Successfully signed in via SSO" message. It now shows only the error.
+
+### Internal
+- **Old SoundDog Leftovers Removed (Closes #212)**: Old names for the media player kept for compatibility since #100 are gone; nothing used them, and one was defined twice. Panes saved with the old player docked open the media player. A new test makes sure no function name in the page code is defined twice.
+
 ## [1.26.0] - 2026-12-04
 
 ### Changes

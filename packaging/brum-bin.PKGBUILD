@@ -1,6 +1,6 @@
 # Maintainer: Bolt J Woofson <labs@boop.no>
 pkgname=brum-bin
-pkgver=1.26.0
+pkgver=1.27.0
 pkgrel=1
 pkgdesc="Multi-Pane Web Environment (File Commander/Manager) - By Woofson (Pre-compiled standalone binary)"
 arch=('x86_64')
