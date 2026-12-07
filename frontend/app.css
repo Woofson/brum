@@ -18333,7 +18333,6 @@ textarea.bk-input {
 }
 
 /* Server Settings (#195) */
-.ss-search { height: 28px; width: 100%; margin-bottom: 8px; }
 .ss-body { display: flex; flex-direction: column; gap: 8px; }
 .ss-banner { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-dark); font-size: 12px; color: var(--text-muted); }
 .ss-banner > svg { width: 15px; height: 15px; flex: 0 0 auto; color: var(--text-dim); }
@@ -18341,11 +18340,6 @@ textarea.bk-input {
 .ss-banner .btn { flex: 0 0 auto; }
 .ss-banner-restart, .ss-banner-warn { border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.08); color: var(--text-main); }
 .ss-banner-restart > svg, .ss-banner-warn > svg { color: var(--accent); }
-.ss-chips { display: flex; flex-wrap: wrap; gap: 4px; }
-.ss-chip { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 1px solid var(--border); border-radius: 13px; background: transparent; color: var(--text-muted); font-size: 12px; cursor: pointer; }
-.ss-chip svg { width: 13px; height: 13px; }
-.ss-chip:hover { color: var(--text-main); border-color: var(--text-dim); }
-.ss-chip.active { color: var(--accent); border-color: var(--accent); background: rgba(245, 158, 11, 0.1); }
 .ss-card { padding: 0; gap: 0; margin-bottom: 0; overflow: hidden; }
 .ss-input:disabled, .ss-root .settings-input:disabled { opacity: 0.55; cursor: not-allowed; }
 .ss-group-head { padding: 10px 12px 6px; }
@@ -18397,7 +18391,7 @@ textarea.bk-input {
 
 /* ===== Calmer controls (#203) =====
    Ticked boxes are a soft tint with an accent tick instead of a solid amber block, and the
-   on/off rows in Settings and the Admin Control Panel are switches on the right of the row,
+   on/off rows in Settings and Admin Settings are switches on the right of the row,
    so the text is what the eye reads first. Bright amber stays for buttons and the current choice. */
 :root {
   --toggle-on-bg: rgba(245, 158, 11, 0.18);
@@ -18710,3 +18704,78 @@ input[type="checkbox"]:checked::after,
 .email-rule-grid .settings-select { height: 28px; }
 .email-state-ok { color: #34d399; }
 .email-state-warn { color: #f59e0b; }
+
+/* ===== Easier to read (#211) =====
+   Help text in the brighter muted colour and a little larger, more room between rows, switches
+   that can be seen when they are off, and clearer edges on text boxes and dropdowns. Applies to
+   Settings and Admin Settings alike. */
+.settings-field-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.settings-card-desc {
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.ss-row { padding: 10px 14px; gap: 16px; }
+.ss-label { font-size: 13.5px; }
+.ss-group-head { padding-bottom: 4px; }
+
+/* Off switches: a visible edge and a lighter knob */
+.settings-checkbox-row input[type="checkbox"],
+.ss-switch span {
+  border-color: var(--text-dim);
+}
+.settings-checkbox-row input[type="checkbox"]::after,
+.ss-switch span::after {
+  background: var(--text-muted);
+}
+.settings-checkbox-row input[type="checkbox"]:checked,
+.ss-switch input:checked + span {
+  border-color: var(--toggle-on-border);
+}
+.settings-checkbox-row input[type="checkbox"]:checked::after,
+.ss-switch input:checked + span::after {
+  background: var(--toggle-on-knob);
+}
+
+/* Text boxes and dropdowns: clearer edges, readable text */
+.settings-input,
+.settings-select,
+.settings-search-input,
+#admin-panel-modal .pane-quick-filter {
+  border-color: color-mix(in srgb, var(--text-dim) 55%, var(--border));
+  color: var(--text-main);
+}
+.settings-input:hover,
+.settings-select:hover,
+#admin-panel-modal .pane-quick-filter:hover {
+  border-color: var(--text-dim);
+}
+.settings-input::placeholder,
+#admin-panel-modal .pane-quick-filter::placeholder {
+  color: var(--text-dim);
+}
+
+/* Users page: plain field names instead of tiny capitals */
+.adm-field-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+  margin-bottom: 4px;
+}
+.adm-field-label.adm-inline {
+  display: inline;
+  margin-bottom: 0;
+}
+.adm-field-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Admin Settings: cards scroll into place below the top edge, like in Settings */
+#admin-panel-modal .settings-content-area .settings-group-card {
+  scroll-margin-top: 12px;
+}

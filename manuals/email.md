@@ -10,7 +10,7 @@ Brum does not need an outside email service of its own. It signs in to the outgo
 
 ## 1. Setting It Up
 
-Everything is in **Admin Control Panel → Server Settings → Email**. Only admins see this page.
+Everything is in **Admin Settings → Server Settings → Email**. Only admins see this page.
 
 | Setting | What to fill in |
 | :--- | :--- |
@@ -81,7 +81,7 @@ These count as confirmed straight away:
 
 ### Asking people for an address
 
-In **Admin Control Panel → Security & Safety → Email Addresses**, admins choose per role:
+In **Admin Settings → Security & Safety → Email Addresses**, admins choose per role:
 
 | Choice | What happens |
 | :--- | :--- |

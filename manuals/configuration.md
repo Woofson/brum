@@ -47,7 +47,7 @@ Only personal settings are reset. Notes kept in the browser, game scores and whe
 
 ## Server Settings
 
-Open the **Admin Control Panel** (avatar menu) → **Server Settings**.
+Open the **Admin Settings** (avatar menu) → **Server Settings**.
 
 * **Groups**: the settings are grouped as *Network & Access*, *Sign-in*, *Single Sign-On*, *Folders*, *Fleet*, *Terminal*, *Chewtoys*, *Defaults for New Users*, *Other Services* and *Logs & Records*. Every setting says what it does. **Find a setting…** searches all of them.
 * **Changing**: switches, choices in words, a folder picker for folders, and a list editor for shared folders. Changes collect in a bar at the bottom with **Undo** and **Save**. Values are checked before anything is saved: a folder that does not exist, a port that cannot work or a badly written address is refused with a plain message, and nothing is saved.
@@ -224,11 +224,11 @@ The mail server Brum sends from; see the [Email guide](email.md). Changes apply 
 
 ### Safety
 
-The safety settings for everyone are on their own page, **Admin Control Panel → Security & Safety**, next to auto-lock. They are saved the same way as the other Server Settings.
+The safety settings for everyone are on their own page, **Admin Settings → Security & Safety**, next to auto-lock. They are saved the same way as the other Server Settings.
 
 ### Sign-ins & Locking
 
-Also on **Admin Control Panel → Security & Safety**. Brum's server enforces these for every open window, also for the same login in other tabs, and a change applies at once, without a restart. "Idle" means nobody typed or clicked in Brum; copies running on their own do not count.
+Also on **Admin Settings → Security & Safety**. Brum's server enforces these for every open window, also for the same login in other tabs, and a change applies at once, without a restart. "Idle" means nobody typed or clicked in Brum; copies running on their own do not count.
 
 | Setting | In config.toml | Default |
 | :--- | :--- | :--- |
@@ -537,7 +537,7 @@ With two-factor authentication on, signing in asks for a 6-digit code from an au
 
 ### Rules for administrators
 
-**Admin Control Panel → Security & Safety → Two-Factor Authentication**. Saved rules apply at once.
+**Admin Settings → Security & Safety → Two-Factor Authentication**. Saved rules apply at once.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -561,7 +561,7 @@ When you log in from the web page, Brum keeps the login only in a protected cook
 
 Brum can serve HTTPS by itself, so passwords, login cookies and files travel encrypted on your network without a reverse proxy. It is off by default. Browsers also allow more over HTTPS from other devices: installing Brum as an app, the clipboard and more.
 
-Turn it on in **Admin Control Panel → Server Settings → HTTPS**, then restart Brum:
+Turn it on in **Admin Settings → Server Settings → HTTPS**, then restart Brum:
 
 | Choice | What it means |
 |---|---|
@@ -638,7 +638,7 @@ Run the same command again once a month, for example from a monthly cron job (`s
    ```
 
    acme.sh renews by itself and copies the new files to the same place each time. [certbot](https://certbot.eff.org) with a DNS plugin works too (`sudo certbot certonly --dns-cloudflare --dns-cloudflare-credentials /root/cloudflare.ini -d files.example.com`); its files are in `/etc/letsencrypt/live/files.example.com/`. On Windows, [win-acme](https://www.win-acme.com) can save the certificate as PEM files.
-3. In Brum: **Admin Control Panel → Server Settings → HTTPS → On, with my certificate files**, with `fullchain.pem` as the certificate and `privkey.pem` as the key. Restart, open `https://files.example.com:3140` and press **Keep it**.
+3. In Brum: **Admin Settings → Server Settings → HTTPS → On, with my certificate files**, with `fullchain.pem` as the certificate and `privkey.pem` as the key. Restart, open `https://files.example.com:3140` and press **Keep it**.
 
 **Who may read the key**: Brum's account must be able to read the key file, and nobody else should. The Linux service runs as root, so `chmod 600` on the key is enough. In Docker, put the files in a folder you mount into the container and give its paths in `BRUM_TLS_CERT` and `BRUM_TLS_KEY`; for certbot, mount the whole `/etc/letsencrypt` folder read-only, because the files in `live/` point into `archive/`.
 
@@ -664,7 +664,7 @@ To federate nodes without managing static per-node API tokens:
 * **Checks at start-up**: the log says where the secret came from, never the secret. Brum warns when it is shorter than 32 characters. On Linux and macOS it warns when other users can read the file (use `chmod 600`, or `640` with a group for Brum). On Windows it limits the file to Brum's own account, SYSTEM and Administrators.
 * In `[[fleet.nodes]]`, set `token = ""` (or omit `token`).
 * When `token` is empty, Brum's Gateway Hub automatically forwards the caller's active session JWT. Because both nodes share the master signing secret, the remote node validates the signature and authenticates the user instantly.
-* **Static API Tokens**: If a remote node does *not* share the same secret key, create a static API Token on that node (**Admin Control Panel → API & Fleet Tokens**) and set `token = "<your_token>"` in `config.toml`.
+* **Static API Tokens**: If a remote node does *not* share the same secret key, create a static API Token on that node (**Admin Settings → API & Fleet Tokens**) and set `token = "<your_token>"` in `config.toml`.
 
 ### 2. Joining with a Pairing Code
 The quickest way to add a machine, without copying secrets by hand:

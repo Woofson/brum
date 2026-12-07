@@ -200,7 +200,7 @@
               <i data-lucide="shield-check"></i>
             </button>
           </div>
-          <div class="dropdown-item" id="menu-admin-panel-item" data-on-click="openAdminPanel"><img src="assets/amber-frameless-admin.webp" alt="Admin" style="width: 15px; height: 15px; object-fit: contain; flex-shrink: 0;"> Admin Control Panel</div>
+          <div class="dropdown-item" id="menu-admin-panel-item" data-on-click="openAdminPanel"><img src="assets/amber-frameless-admin.webp" alt="Admin" style="width: 15px; height: 15px; object-fit: contain; flex-shrink: 0;"> Admin Settings</div>
           <div class="dropdown-item" data-on-click="openSettingsModal"><img src="assets/amber-frameless-settings.webp" alt="Settings" style="width: 15px; height: 15px; object-fit: contain; flex-shrink: 0;"> Settings (F10)</div>
           <div class="dropdown-item" data-on-click="openAboutModal"><img src="assets/amber-frameless-info.webp" alt="About" style="width: 15px; height: 15px; object-fit: contain; flex-shrink: 0;"> About Brum</div>
 
@@ -2756,15 +2756,15 @@
   </div>
 </div>
 
-  <!-- Dedicated Administrator Control Panel Modal (Admin Only) -->
+  <!-- Admin Settings (admins only) -->
   <div class="modal-overlay" id="admin-panel-modal">
     <div class="modal-box settings-modal-box">
       <div class="modal-header">
         <div style="display: flex; align-items: center; gap: 8px;">
           <img src="assets/amber-frameless-admin.webp" alt="Admin" style="width: 18px; height: 18px; object-fit: contain;">
-          <span style="font-weight: 700; color: var(--accent); font-size: 14px;">Administrator Control Panel</span>
-          <span class="user-role-badge">GLOBAL SERVER CONFIG</span>
+          <span>Admin Settings</span>
         </div>
+        <input type="search" id="admin-search" class="settings-search-input" placeholder="Find a server setting…" autocomplete="off" spellcheck="false" aria-label="Find a server setting" data-on-input="adminSearch" data-input-args='[{"$": "value"}]' data-on-keydown="adminSearchKey" data-keydown-args='[{"$": "event"}]'>
         <button class="btn" data-on-click="closeModal" data-click-args='["admin-panel-modal"]'><i data-lucide="x"></i></button>
       </div>
 
@@ -2992,7 +2992,6 @@
                 <p class="settings-card-desc" style="margin-top: 2px;">How this Brum works for everyone who uses it. Changes are saved inside Brum and take effect when it restarts. Your own look and feel is in Settings instead.</p>
               </div>
             </div>
-            <input type="search" id="ss-search" class="settings-input ss-search" placeholder="Find a setting…" data-on-input="ssSearch" data-input-args='[{"$": "value"}]'>
             <div id="ss-body" class="ss-body"></div>
           </div>
 
@@ -3063,7 +3062,7 @@
             <div id="ss-safety-body"><div class="act-empty">Loading…</div></div>
 
             <!-- Sign-ins & locking, enforced by the server (#206) -->
-            <div class="settings-group-card" id="session-rules-card">
+            <div class="settings-group-card" id="session-rules-card" data-nav-title="Sign-ins &amp; Locking">
               <div class="settings-card-header">
                 <h4 class="settings-section-title">
                   <i data-lucide="lock"></i> Sign-ins &amp; Locking
@@ -3142,7 +3141,7 @@
             </div>
 
             <!-- Two-factor authentication rules (#206) -->
-            <div class="settings-group-card" id="email-rules-card">
+            <div class="settings-group-card" id="email-rules-card" data-nav-title="Email Addresses">
               <div class="settings-card-header">
                 <h4 class="settings-section-title">
                   <i data-lucide="mail"></i> Email Addresses
@@ -3181,7 +3180,7 @@
               </div>
             </div>
 
-            <div class="settings-group-card" id="tf-rules-card">
+            <div class="settings-group-card" id="tf-rules-card" data-nav-title="Two-Factor Authentication">
               <div class="settings-card-header">
                 <h4 class="settings-section-title">
                   <i data-lucide="smartphone"></i> Two-Factor Authentication

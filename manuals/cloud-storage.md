@@ -4,7 +4,7 @@
 
 Brum does not talk to each cloud service itself. It uses **[rclone](https://rclone.org)**, a free program that knows them all. Each account you connect is a **remote** with a name you choose, and opens in a pane at `rclone://name`.
 
-Everything is set up in **Admin Control Panel → Cloud Storage**:
+Everything is set up in **Admin Settings → Cloud Storage**:
 
 1. **Install** rclone (once per server), or use the one your system already has.
 2. **Add a service**: Jottacloud has a guided setup; any other service is set up once with `rclone config`.

@@ -106,7 +106,7 @@ Set it up in Brum itself, in `config.toml`, or with Docker environment variables
 
 ### Option A: In Brum (Server Settings)
 
-1. Open the **Admin Control Panel** → **Server Settings** → **Single sign-on**.
+1. Open the **Admin Settings** → **Server Settings** → **Single sign-on**.
 2. Switch on **Use single sign-on**, and fill in **Issuer address**, **Client ID**, **Client secret** and **Return address** (`https://files.company.com/api/auth/oidc/callback`, the same as in Authentik).
 3. Set **Group that makes someone an admin** to your Authentik admin group (for example `brum-admins`), and choose what everyone else becomes.
 4. **Save**, then **Restart Brum now**.

@@ -101,7 +101,7 @@ const BRUM_ACTIONS = new Set([
   'ssMoveFromFile',
   'fleetMoveFromFile',
   'changeOwnPassword', 'saveRequiredPassword', 'openPasswordReset', 'updatePasswordResetMode', 'submitPasswordReset', 'copyResetPassword',
-  'openServerSettingsGroup', 'ssEdit', 'ssEditList', 'ssEditNumber', 'ssHostChoice', 'ssKeepNetwork', 'ssHttpsNewCertificate', 'ssPickFolder', 'ssReset', 'ssRestart', 'ssRootAdd', 'ssRootEdit', 'ssRootRemove', 'ssSave', 'ssSearch', 'ssShowGroup', 'ssUndo', 'ssSendTestEmail', 'ssEmailTestInput',
+  'openServerSettingsGroup', 'ssEdit', 'ssEditList', 'ssEditNumber', 'ssHostChoice', 'ssKeepNetwork', 'ssHttpsNewCertificate', 'ssPickFolder', 'ssReset', 'ssRestart', 'ssRootAdd', 'ssRootEdit', 'ssRootRemove', 'ssSave', 'ssSearch', 'ssShowGroup', 'adminSearch', 'adminSearchKey', 'ssUndo', 'ssSendTestEmail', 'ssEmailTestInput',
   'protonCancelSignIn', 'protonCheckUpdate', 'protonCopyLink', 'protonInstall', 'protonOpenInPanel',
   'rcloneInstall', 'rcloneCheckUpdate', 'rcloneOpenRemote', 'rcloneTestRemote', 'rcloneRemoveRemote', 'rcloneAddJottacloud',
   'protonOpenLink', 'protonSignIn', 'protonSignOut', 'openProtonSetup', 'backupUseProton',
@@ -10462,26 +10462,55 @@ function handleSettingsSearchKey(e) {
   }
 }
 
-// The parts of the open page, listed under its button in the sidebar; hidden parts are left out
-function renderSettingsSubnav(pageEl, activeBtn) {
-  document.getElementById('settings-subnav')?.remove();
+// The parts of the open page, listed under its button in the sidebar; hidden parts are left out.
+// Admin Settings uses it too, with its own list id and parts that may sit one level deeper (#211).
+function renderSettingsSubnav(pageEl, activeBtn, navId = 'settings-subnav', partsSelector = ':scope > [data-nav-title]') {
+  document.getElementById(navId)?.remove();
   if (!pageEl || !activeBtn) return;
-  const parts = [...pageEl.querySelectorAll(':scope > [data-nav-title]')].filter(el => el.offsetParent !== null || el.getClientRects().length);
+  const parts = [...pageEl.querySelectorAll(partsSelector)].filter(el => el.offsetParent !== null || el.getClientRects().length);
   if (parts.length < 2) return;
   parts.forEach((el, i) => { if (!el.id) el.id = `${pageEl.id}-part-${i}`; });
   const nav = document.createElement('div');
-  nav.id = 'settings-subnav';
+  nav.id = navId;
   nav.className = 'settings-subnav';
-  nav.innerHTML = parts.map(el => `<button type="button" class="settings-subnav-item" data-part="${el.id}" data-on-click="scrollSettingsPart" data-click-args="${actionArgs(el.id)}">${el.dataset.navTitle}</button>`).join('');
+  nav.innerHTML = parts.map(el => `<button type="button" class="settings-subnav-item" data-part="${el.id}" data-on-click="scrollSettingsPart" data-click-args="${actionArgs(el.id, navId)}">${escapeHtml(el.dataset.navTitle)}</button>`).join('');
   activeBtn.after(nav);
   bindActions(nav);
 }
 
-function scrollSettingsPart(id) {
+function scrollSettingsPart(id, navId = 'settings-subnav') {
   const el = document.getElementById(id);
   if (!el) return;
   el.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  document.querySelectorAll('#settings-subnav .settings-subnav-item').forEach(b => b.classList.toggle('active', b.dataset.part === id));
+  document.querySelectorAll(`#${navId} .settings-subnav-item`).forEach(b => b.classList.toggle('active', b.dataset.part === id));
+}
+
+// Admin Settings (#211): the parts of the open page, listed under its sidebar button
+const ADMIN_SUBNAV_PARTS = ':scope > [data-nav-title], :scope > #ss-body > [data-nav-title], :scope > #ss-safety-body > [data-nav-title]';
+function renderAdminSubnav() {
+  const modal = document.getElementById('admin-panel-modal');
+  const pageEl = modal?.querySelector('.settings-tab-content.active');
+  if (!pageEl) return;
+  renderSettingsSubnav(pageEl, findTabButton(modal, 'switchAdminTab', pageEl.id), 'admin-subnav', ADMIN_SUBNAV_PARTS);
+}
+
+// The search box in the Admin Settings title bar finds Server Settings
+function adminSearch(value) {
+  SS.query = value || '';
+  if (SS.query && !document.getElementById('admin-tab-server')?.classList.contains('active')) {
+    switchAdminTab('admin-tab-server');
+    return;
+  }
+  renderServerSettings();
+}
+
+function adminSearchKey(e) {
+  if (e.key === 'Escape' && e.target.value) {
+    e.preventDefault();
+    e.stopPropagation();
+    e.target.value = '';
+    adminSearch('');
+  }
 }
 
 function switchAdminTab(tabId) {
@@ -10513,6 +10542,7 @@ function switchAdminTab(tabId) {
   if (tabId === 'admin-tab-activity') loadAdminActivity();
   if (tabId === 'admin-tab-access') loadAccessRules();
   if (tabId === 'admin-tab-server') loadServerSettings();
+  renderAdminSubnav();
 
   if (window.lucide && typeof lucide.createIcons === 'function') {
     lucide.createIcons();
@@ -10669,7 +10699,7 @@ const SS_TEXT = {
   'logging.max_files': { label: 'Old log files to keep', help: '0 keeps them all.' },
 };
 
-const SS = { data: null, edits: {}, group: 'reach', query: '', restartPending: false };
+const SS = { data: null, edits: {}, scrollTo: null, query: '', restartPending: false };
 
 function ssSetting(key) {
   return (SS.data?.settings || []).find(s => s.key === key);
@@ -10821,13 +10851,12 @@ function renderServerSettings() {
   }
 
   const q = SS.query.trim().toLowerCase();
-  const chips = SS_GROUPS.map(g => `<button class="ss-chip${!q && g.id === SS.group ? ' active' : ''}" data-on-click="ssShowGroup" data-click-args="${actionArgs(g.id)}"><i data-lucide="${g.icon}"></i> ${escapeHtml(g.title)}</button>`).join('');
 
   let sections;
   if (safetyView) {
     const g = SS_SAFETY_GROUP;
     const rows = g.keys.map(ssSetting).filter(Boolean).map(ssRowHtml).join('');
-    sections = `<div class="settings-group-card ss-card"><div class="ss-group-head"><h4 class="settings-section-title"><i data-lucide="${g.icon}"></i> ${escapeHtml(g.title)}</h4><p class="settings-card-desc">${escapeHtml(g.desc)}</p></div>${rows}</div>`;
+    sections = `<div class="settings-group-card ss-card" id="ss-group-${g.id}" data-nav-title="${escapeHtml(g.title)}"><div class="ss-group-head"><h4 class="settings-section-title"><i data-lucide="${g.icon}"></i> ${escapeHtml(g.title)}</h4><p class="settings-card-desc">${escapeHtml(g.desc)}</p></div>${rows}</div>`;
   } else if (q) {
     const hits = d.settings.filter(s => {
       const t = SS_TEXT[s.key] || {};
@@ -10837,19 +10866,22 @@ function renderServerSettings() {
       ? `<div class="settings-group-card ss-card">${hits.map(ssRowHtml).join('')}</div>`
       : `<div class="ss-empty">No setting matches "${escapeHtml(SS.query)}".</div>`;
   } else {
-    const g = SS_GROUPS.find(x => x.id === SS.group) || SS_GROUPS[0];
-    const rows = g.keys.map(ssSetting).filter(Boolean).map(ssRowHtml).join('');
-    const extra = g.id === 'https' ? `<div id="ss-https-status" class="ss-https-status">${ssHttpsStatusHtml()}</div>` : '';
-    const after = g.id === 'email' ? ssEmailTestHtml() : '';
-    sections = `<div class="settings-group-card ss-card"><div class="ss-group-head"><h4 class="settings-section-title"><i data-lucide="${g.icon}"></i> ${escapeHtml(g.title)}</h4><p class="settings-card-desc">${escapeHtml(g.desc)}</p></div>${extra}${rows}${after}</div>`;
+    // Every group on one page; the sidebar lists them under Server Settings (#211)
+    sections = SS_GROUPS.map(g => {
+      const rows = g.keys.map(ssSetting).filter(Boolean).map(ssRowHtml).join('');
+      if (!rows) return '';
+      const extra = g.id === 'https' ? `<div id="ss-https-status" class="ss-https-status">${ssHttpsStatusHtml()}</div>` : '';
+      const after = g.id === 'email' ? ssEmailTestHtml() : '';
+      return `<div class="settings-group-card ss-card" id="ss-group-${g.id}" data-nav-title="${escapeHtml(g.title)}"><div class="ss-group-head"><h4 class="settings-section-title"><i data-lucide="${g.icon}"></i> ${escapeHtml(g.title)}</h4><p class="settings-card-desc">${escapeHtml(g.desc)}</p></div>${extra}${rows}${after}</div>`;
+    }).join('');
   }
 
 
   const focusId = document.activeElement?.id;
   const caret = document.activeElement?.selectionStart;
-  box.innerHTML = `${banners.join('')}${safetyView ? '' : `<div class="ss-chips">${chips}</div>`}${sections}<div class="ss-footer-slot"></div>`;
+  box.innerHTML = `${banners.join('')}${sections}<div class="ss-footer-slot"></div>`;
   bindActions(box);
-  if (!safetyView && !q && SS.group === 'https' && !SS.httpsLoading) ssLoadHttpsStatus();
+  if (!safetyView && !q && !SS.httpsLoading) ssLoadHttpsStatus();
   if (window.lucide) lucide.createIcons({ root: box });
   ssRenderFooter();
   if (focusId) {
@@ -10857,6 +10889,15 @@ function renderServerSettings() {
     if (el && box.contains(el)) {
       el.focus();
       try { if (caret != null && el.setSelectionRange) el.setSelectionRange(caret, caret); } catch (e) {}
+    }
+  }
+  renderAdminSubnav();
+  if (SS.scrollTo && !safetyView && !q) {
+    const target = document.getElementById(`ss-group-${SS.scrollTo}`);
+    SS.scrollTo = null;
+    if (target) {
+      target.scrollIntoView({ block: 'start' });
+      document.querySelectorAll('#admin-subnav .settings-subnav-item').forEach(b => b.classList.toggle('active', b.dataset.part === target.id));
     }
   }
 }
@@ -11015,10 +11056,11 @@ function ssRefreshRow(key) {
   ssRenderFooter();
 }
 
+// Show one group of Server Settings: clears the search and scrolls to the group's card
 function ssShowGroup(id) {
-  SS.group = id;
+  SS.scrollTo = id;
   SS.query = '';
-  const search = document.getElementById('ss-search');
+  const search = document.getElementById('admin-search');
   if (search) search.value = '';
   renderServerSettings();
 }
@@ -11273,7 +11315,10 @@ async function ssCheckNetworkTrial() {
 
 function openServerSettingsGroup(id) {
   if (id === 'safety') { switchAdminTab('admin-tab-security'); return; }
-  SS.group = id;
+  SS.scrollTo = id;
+  SS.query = '';
+  const search = document.getElementById('admin-search');
+  if (search) search.value = '';
   switchAdminTab('admin-tab-server');
 }
 
@@ -11573,31 +11618,31 @@ async function loadUsersTable() {
             <div class="admin-user-card-body">
               <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px;">
                 <div>
-                  <label style="display: block; font-size: 10px; font-weight: 700; color: var(--text-dim); text-transform: uppercase; margin-bottom: 4px; letter-spacing: 0.5px;">Role</label>
-                  <select id="user-role-${safeUname}" class="pane-quick-filter" style="width: 100%; height: 28px; padding: 4px 8px; font-size: 11px;">
+                  <label class="adm-field-label">Role</label>
+                  <select id="user-role-${safeUname}" class="pane-quick-filter" style="width: 100%; height: 28px; padding: 4px 8px; font-size: 12px;">
                     <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Administrator (Full Access)</option>
                     <option value="user" ${u.role === 'user' ? 'selected' : ''}>Standard User (Read/Write)</option>
                     <option value="readonly" ${u.role === 'readonly' ? 'selected' : ''}>Read-Only User</option>
                   </select>
                 </div>
                 <div>
-                  <label style="display: block; font-size: 10px; font-weight: 700; color: var(--text-dim); text-transform: uppercase; margin-bottom: 4px; letter-spacing: 0.5px;" for="user-email-${safeUname}" title="Used for forgot password and security notices">Email</label>
-                  <input type="email" id="user-email-${safeUname}" class="pane-quick-filter" value="${escapeHtml(u.email || '')}" style="width: 100%; height: 28px; padding: 4px 8px; font-size: 11px;" placeholder="name@example.com" autocomplete="off">
+                  <label class="adm-field-label" for="user-email-${safeUname}" title="Used for forgot password and security notices">Email</label>
+                  <input type="email" id="user-email-${safeUname}" class="pane-quick-filter" value="${escapeHtml(u.email || '')}" style="width: 100%; height: 28px; padding: 4px 8px; font-size: 12px;" placeholder="name@example.com" autocomplete="off">
                 </div>
                 <div>
-                  <label style="display: block; font-size: 10px; font-weight: 700; color: var(--text-dim); text-transform: uppercase; margin-bottom: 4px; letter-spacing: 0.5px;">Home folder</label>
-                  <input type="text" id="user-home-${safeUname}" class="pane-quick-filter" value="${escapeHtml(u.home_dir || '/')}" style="width: 100%; height: 28px; padding: 4px 8px; font-size: 11px;" placeholder="/home/username">
+                  <label class="adm-field-label">Home folder</label>
+                  <input type="text" id="user-home-${safeUname}" class="pane-quick-filter" value="${escapeHtml(u.home_dir || '/')}" style="width: 100%; height: 28px; padding: 4px 8px; font-size: 12px;" placeholder="/home/username">
                 </div>
                 <div>
-                  <label style="display: block; font-size: 10px; font-weight: 700; color: var(--text-dim); text-transform: uppercase; margin-bottom: 4px; letter-spacing: 0.5px;">Shell in the terminal</label>
-                  <input type="text" id="user-shell-${safeUname}" list="terminal-shell-presets" class="pane-quick-filter" value="${escapeHtml(u.shell || '')}" style="width: 100%; height: 28px; padding: 4px 8px; font-size: 11px;" placeholder="System Default (/etc/passwd)">
+                  <label class="adm-field-label">Shell in the terminal</label>
+                  <input type="text" id="user-shell-${safeUname}" list="terminal-shell-presets" class="pane-quick-filter" value="${escapeHtml(u.shell || '')}" style="width: 100%; height: 28px; padding: 4px 8px; font-size: 12px;" placeholder="System Default (/etc/passwd)">
                 </div>
               </div>
 
               <div>
                 <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
-                  <label style="font-size: 10px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">Allowed Folders</label>
-                  <span style="font-size: 10px; color: var(--text-dim);">Shared folders this account sees</span>
+                  <label class="adm-field-label adm-inline">Allowed Folders</label>
+                  <span class="adm-field-hint">Shared folders this account sees</span>
                 </div>
                 <div class="admin-roots-selector-box">
                   <label class="admin-chip-checkbox ${hasAllRoots ? 'checked' : ''}" id="chip-root-all-${safeUname}">
@@ -11618,8 +11663,8 @@ async function loadUsersTable() {
 
               <div>
                 <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
-                  <label style="font-size: 10px; font-weight: 700; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.5px;">Allowed Services</label>
-                  <span style="font-size: 10px; color: var(--text-dim);">What this account may use</span>
+                  <label class="adm-field-label adm-inline">Allowed Services</label>
+                  <span class="adm-field-hint">What this account may use</span>
                 </div>
                 <div class="admin-services-grid">
                   ${services.map(svc => {
@@ -11636,7 +11681,7 @@ async function loadUsersTable() {
 
               <div style="margin-top: 6px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 10px;">
                 <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
-                  <label style="font-size: 10px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">Chewtoys</label>
+                  <label class="adm-field-label adm-inline">Chewtoys</label>
                   
                 </div>
                 <div style="display: flex; flex-direction: column; gap: 8px;">
@@ -11646,12 +11691,12 @@ async function loadUsersTable() {
                   </label>
                   <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px;">
                     <div>
-                      <label style="display: block; font-size: 10px; font-weight: 600; color: var(--text-dim); margin-bottom: 3px;">Allowed Chewtoys (* for all)</label>
-                      <input type="text" id="user-plugin-allowed-${safeUname}" class="pane-quick-filter" value="${escapeHtml(Array.isArray(allowedPlugins) ? allowedPlugins.join(', ') : allowedPlugins)}" style="width: 100%; height: 26px; padding: 2px 8px; font-size: 11px;" placeholder="* or id1, id2">
+                      <label class="adm-field-label">Allowed Chewtoys (* for all)</label>
+                      <input type="text" id="user-plugin-allowed-${safeUname}" class="pane-quick-filter" value="${escapeHtml(Array.isArray(allowedPlugins) ? allowedPlugins.join(', ') : allowedPlugins)}" style="width: 100%; height: 26px; padding: 2px 8px; font-size: 12px;" placeholder="* or id1, id2">
                     </div>
                     <div>
-                      <label style="display: block; font-size: 10px; font-weight: 600; color: var(--text-dim); margin-bottom: 3px;">Blocked Chewtoys</label>
-                      <input type="text" id="user-plugin-blocked-${safeUname}" class="pane-quick-filter" value="${escapeHtml(Array.isArray(blockedPlugins) ? blockedPlugins.join(', ') : blockedPlugins)}" style="width: 100%; height: 26px; padding: 2px 8px; font-size: 11px;" placeholder="None or id1, id2">
+                      <label class="adm-field-label">Blocked Chewtoys</label>
+                      <input type="text" id="user-plugin-blocked-${safeUname}" class="pane-quick-filter" value="${escapeHtml(Array.isArray(blockedPlugins) ? blockedPlugins.join(', ') : blockedPlugins)}" style="width: 100%; height: 26px; padding: 2px 8px; font-size: 12px;" placeholder="None or id1, id2">
                     </div>
                   </div>
                 </div>
@@ -11765,7 +11810,7 @@ async function saveUserRbac(username) {
 async function deleteUserAccount(username) {
   const confirmed = await showConfirmDialog({
     title: 'Delete User Account',
-    subtitle: 'Admin Control Panel',
+    subtitle: 'Admin Settings',
     message: `Are you sure you want to delete user account '${username}'?`,
     icon: 'user-x',
     type: 'danger',
@@ -22173,7 +22218,7 @@ function updateHeaderProfile(user) {
   const lockUserText = document.getElementById('lock-username-text');
   if (lockUserText) lockUserText.textContent = uname;
 
-  // Show/Hide Admin Control Panel item based on role (Admin only)
+  // Show/Hide Admin Settings item based on role (Admin only)
   const isAdmin = user.role === 'admin';
   // A new address or port is being tried out: ask an admin to keep it
   if (isAdmin) ssCheckNetworkTrial();
@@ -42309,7 +42354,7 @@ const SPOTLIGHT_STATIC_ACTIONS = [
   { id: 'mediaplayer', title: 'Media Player', sub: 'Universal audio, video, chiptune & tracker player, subtitles, PiP popout & playlists', icon: 'assets/media.webp', cat: 'actions', action: () => openMediaPlayer() },
   { id: 'tasks', title: 'Task Manager', sub: 'View active background transfers, speeds, and queued jobs', icon: 'assets/task.webp', cat: 'actions', action: () => openFloatingTaskManager() },
   { id: 'settings', title: 'Settings', sub: 'Account, appearance, panes, safety, menus and add-ons (F10)', icon: 'assets/amber-frameless-settings.webp', cat: 'actions', action: () => openSettingsModal() },
-  { id: 'admin', title: 'Admin Control Panel', sub: 'User management, RBAC, mounts, audit logs', icon: 'assets/amber-frameless-admin.webp', cat: 'actions', action: () => openAdminPanel() },
+  { id: 'admin', title: 'Admin Settings', sub: 'User management, RBAC, mounts, audit logs', icon: 'assets/amber-frameless-admin.webp', cat: 'actions', action: () => openAdminPanel() },
   { id: 'about', title: 'About Brum', sub: 'What Brum is, version, and links', icon: 'assets/amber-frameless-info.webp', cat: 'actions', action: () => openAboutModal() },
   { id: 'profile', title: 'Profile & Password', sub: 'Your name, picture and password (Settings → Account)', icon: 'user', cat: 'actions', action: () => openUserProfileModal() },
   { id: 'lock', title: 'Lock Session', sub: 'Lock Brum immediately (Ctrl+Alt+L)', icon: 'lock', cat: 'actions', action: () => lockSession() },
@@ -47213,7 +47258,7 @@ async function openFleetPairing() {
     <div class="fp-cmd"><code class="bk-mono">${escapeHtml(win)}</code><button class="btn btn-icon btn-xs" data-on-click="copyTextToClipboard" data-click-args="${actionArgs(win, 'Command copied')}" title="Copy"><i data-lucide="copy"></i></button></div>
     <div class="fp-muted">For a portable copy, use the brum.exe where you unpacked it.</div>
     <p class="fp-text">Or, in Brum on the new machine: <b>Fleet → Join a Fleet</b>, with the address <span class="bk-mono">${escapeHtml(origin)}</span> and this code.</p>
-    ${plainHttp ? '<div class="fp-note">This page is not encrypted (http). Pair over your own network or an overlay network such as NetBird or Tailscale, or turn on HTTPS (Admin Control Panel → Server Settings → HTTPS) on both machines, so nobody can read the secret on the way.</div>' : ''}
+    ${plainHttp ? '<div class="fp-note">This page is not encrypted (http). Pair over your own network or an overlay network such as NetBird or Tailscale, or turn on HTTPS (Admin Settings → Server Settings → HTTPS) on both machines, so nobody can read the secret on the way.</div>' : ''}
     <div class="fp-status" id="fp-status"><i data-lucide="loader-2" class="spin"></i> Waiting for the new machine…</div>
     <div class="fp-label" style="margin-top: 14px;">Machines in this Brum's Fleet</div>
     <div id="fp-paired"></div>
@@ -47354,7 +47399,7 @@ async function fleetCertTrust(i) {
   const ok = await showConfirmDialog({
     title: c.changed ? 'Trust the new certificate?' : 'Trust this certificate?',
     subtitle: `${r.name || r.id} · ${r.url}`,
-    message: `Open Brum on ${r.name || 'that machine'}, go to Admin Control Panel → Server Settings → HTTPS, and check that it shows exactly the fingerprint below. Only trust it if they match.${c.changed ? ' A certificate that changed without anyone making a new one can mean someone is in between.' : ''}`,
+    message: `Open Brum on ${r.name || 'that machine'}, go to Admin Settings → Server Settings → HTTPS, and check that it shows exactly the fingerprint below. Only trust it if they match.${c.changed ? ' A certificate that changed without anyone making a new one can mean someone is in between.' : ''}`,
     // In two halves, so the whole fingerprint fits without scrolling
     items: [c.fingerprint.slice(0, 47), c.fingerprint.slice(48)],
     icon: 'shield-check', type: c.changed ? 'danger' : 'warning', confirmText: 'They match: trust it',
@@ -47378,7 +47423,7 @@ async function fleetMoveFromFile() {
   if (!d) { showToast('Could not read the server settings.', 'error'); return; }
   if (!d.editable) { showToast(d.locked_reason || 'Settings can only be changed in config.toml on this machine.', 'error', 10000); return; }
   if (!d.movable_machines) {
-    showToast('The machines in config.toml cannot be moved as they are written. Admin Control Panel → Server Settings → Move them into Brum shows why.', 'warning', 10000);
+    showToast('The machines in config.toml cannot be moved as they are written. Admin Settings → Server Settings → Move them into Brum shows why.', 'warning', 10000);
     return;
   }
   await ssMoveFromFile();

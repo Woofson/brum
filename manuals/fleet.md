@@ -25,7 +25,7 @@ Any of the ways in the [Installation Guide](../INSTALL.md) works, and machines m
 
 On the machines that join, Brum must listen on the network, not only on the machine itself:
 
-* **Linux and Windows**: Brum listens on every network by default. If you changed that, open **Admin Control Panel → Server Settings → Network & Access** and set **Can be opened from** to **Every network this machine is on** (or one network address, such as the machine's Tailscale or NetBird address), then **Restart Brum now**. Desktop mode (`brum -s`) only listens on its own computer; run Brum as a service on machines that join.
+* **Linux and Windows**: Brum listens on every network by default. If you changed that, open **Admin Settings → Server Settings → Network & Access** and set **Can be opened from** to **Every network this machine is on** (or one network address, such as the machine's Tailscale or NetBird address), then **Restart Brum now**. Desktop mode (`brum -s`) only listens on its own computer; run Brum as a service on machines that join.
 * **Docker**: nothing to do; `-p 3140:3140` already makes it reachable.
 
 Let port `3140` through the machine's firewall from the main Brum.
@@ -59,7 +59,7 @@ Make a new code on the main Brum and join from the media PC the same way.
 
 Without a code, a machine can also be added by its address: **Manage Fleet → Add machine → Add a machine by address**, with its name, address(es), an API token made on that machine (or none, when all machines share one secret, set with `BRUM_JWT_SECRET` or `BRUM_JWT_SECRET_FILE`), start folders, colour, groups and read only. The token is kept encrypted. Such machines are changed or removed in the same list, and take effect at once. See [Shared Cluster Secret](configuration.md#1-shared-cluster-secret-brum_jwt_secret--brum_jwt_secret_file).
 
-Machines can also still be written in `config.toml` under `[[fleet.nodes]]`; they show in the list locked. **Move these into Brum**, under them in Manage Fleet → Add machine (or **Admin Control Panel → Server Settings → Move them into Brum**), moves them into Brum's list, together with any other settings still in the file, and keeps a copy of the old file. Paired machines, machines added by address and machines from `config.toml` can be mixed.
+Machines can also still be written in `config.toml` under `[[fleet.nodes]]`; they show in the list locked. **Move these into Brum**, under them in Manage Fleet → Add machine (or **Admin Settings → Server Settings → Move them into Brum**), moves them into Brum's list, together with any other settings still in the file, and keeps a copy of the old file. Paired machines, machines added by address and machines from `config.toml` can be mixed.
 
 ---
 
@@ -114,7 +114,7 @@ The details are in [Copying and Moving Between Machines](configuration.md#5-copy
 ## Safety
 
 * **Trust**: a machine that holds the Fleet's secret can sign logins all others accept. Only pair machines you trust.
-* **Unencrypted networks**: over plain `http`, the secret travels unencrypted while pairing, and so does everything else between the machines. Pair over your own network or an overlay network, or turn on HTTPS (**Admin Control Panel → Server Settings → HTTPS**) on the machines; see [Machines on https](#machines-on-https).
+* **Unencrypted networks**: over plain `http`, the secret travels unencrypted while pairing, and so does everything else between the machines. Pair over your own network or an overlay network, or turn on HTTPS (**Admin Settings → Server Settings → HTTPS**) on the machines; see [Machines on https](#machines-on-https).
 * **Removing a machine**: **Manage Fleet** → **Add machine** lists the paired machines with **Remove**. That takes it off the list; to shut it out completely, change the Fleet's secret and pair the others again.
 * **Reports**: see [Security](https://github.com/Woofson/brum/blob/main/SECURITY.md) for how to report a problem and the published advisories.
 

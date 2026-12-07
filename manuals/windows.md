@@ -73,7 +73,7 @@ brum.exe --uninstall-service
 ```
 
 ### Windows Service Logging & Configuration:
-* **Settings**: in Brum itself, **Admin Control Panel → Server Settings**, kept in the database. `config.toml` in the install folder (e.g. `C:\Program Files\Brum\config.toml`) holds only what Brum needs before it starts; a setting written there wins over Server Settings. See [Which config.toml is used](#which-configtoml-is-used).
+* **Settings**: in Brum itself, **Admin Settings → Server Settings**, kept in the database. `config.toml` in the install folder (e.g. `C:\Program Files\Brum\config.toml`) holds only what Brum needs before it starts; a setting written there wins over Server Settings. See [Which config.toml is used](#which-configtoml-is-used).
 * **Database & Auth**: `%PROGRAMDATA%\Brum\brum.db`. This shared data folder is open only to the service and administrators. Versions before 1.21.1 kept the service's database in the install folder; Brum moves it here, with its key file, first-login note and Proton files, on the first start as the service or administrator.
 * **Desktop mode** started by a user without administrator rights keeps its own data in that user's `%APPDATA%\Brum\` instead.
 * **Event Logging**: SCM lifecycle events and errors are recorded directly in the Windows Application Event Log (`eventvwr.msc`).
