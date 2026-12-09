@@ -2385,6 +2385,7 @@ function getAllUserPreferences() {
     show_global_refresh: localStorage.getItem('cd_show_global_refresh') === 'true',
     dblclick_up: App.dblclickUpDir,
     dblclick_up_touch: App.dblclickUpTouch,
+    fleet_settings_follow: localStorage.getItem('cd_fleet_settings_follow') !== 'false',
     auto_open_tasks: App.autoOpenTasks,
     task_verbosity: App.taskVerbosity,
     trash_enabled: App.trashEnabled,
@@ -2714,6 +2715,13 @@ function applyAllUserPreferences(prefs) {
     const dbCb = document.getElementById('setting-dblclick-up');
     if (dbCb) dbCb.checked = App.dblclickUpDir;
   }
+  // Settings follow the person to their other Fleet machines (#196 step 5)
+  if (prefs.fleet_settings_follow !== undefined) {
+    localStorage.setItem('cd_fleet_settings_follow', prefs.fleet_settings_follow ? 'true' : 'false');
+    const ffCb = document.getElementById('setting-fleet-settings-follow');
+    if (ffCb) ffCb.checked = !!prefs.fleet_settings_follow;
+  }
+
   if (prefs.dblclick_up_touch !== undefined) {
     App.dblclickUpTouch = !!prefs.dblclick_up_touch;
     localStorage.setItem('cd_dblclick_up_touch', prefs.dblclick_up_touch ? 'true' : 'false');
@@ -2962,8 +2970,17 @@ async function loadUserPreferencesFromServer() {
       allowSavingChangesOnly();
       return;
     }
-    const prefs = await resp.json();
-    if (!prefs || typeof prefs !== 'object' || Object.keys(prefs).length === 0) {
+    let prefs = await resp.json();
+    const empty = p => !p || typeof p !== 'object' || Object.keys(p).length === 0;
+    if (empty(prefs) && !startedFromDefaultsThisVisit()) {
+      // A new machine or account: settings from the person's other Fleet machines come first
+      // (#196 step 5); what this browser remembers is never used
+      if ((await bringInFleetSettings()).length) {
+        startFromBrumDefaults();
+        return;
+      }
+    }
+    if (empty(prefs)) {
       // Nothing saved on the server yet (new install, new account, or settings reset): start from
       // Brum's own defaults, never from what this browser remembers. That copy may be another
       // account's, or from an older Brum at the same address (#196).
@@ -2987,6 +3004,7 @@ async function loadUserPreferencesFromServer() {
     _prefsBaseline = snapshotUserPreferences();
     _serverPrefsLoaded = true;
     _prefsSaveAllowed = true;
+    applyNewerFleetSettings();
     // Older versions kept the machine name badge and login page in personal settings: remove
     // them from the server copy too, so an old machine name can never come back (#196)
     const stale = MACHINE_DISPLAY_PREF_KEYS.filter(k => Object.prototype.hasOwnProperty.call(prefs, k));
@@ -2997,6 +3015,38 @@ async function loadUserPreferencesFromServer() {
   } catch (e) {
     console.warn('Could not load user preferences from server:', e);
     allowSavingChangesOnly();
+  }
+}
+
+// #196 step 5: asks this Brum to fetch settings changed later on the person's other Fleet
+// machines. Returns the names of the settings taken over (none without a Fleet).
+async function bringInFleetSettings() {
+  if (localStorage.getItem('cd_fleet_settings_follow') === 'false') return [];
+  try {
+    const r = await fetch('/api/user/preferences/fleet/bring-in', { method: 'POST' });
+    if (!r.ok) return [];
+    return (await r.json()).taken || [];
+  } catch (_) {
+    return [];
+  }
+}
+
+// After the page opened: settings changed later on another Fleet machine are applied now
+async function applyNewerFleetSettings() {
+  const taken = await bringInFleetSettings();
+  if (!taken.length) return;
+  try {
+    const resp = await fetch('/api/user/preferences');
+    if (!resp.ok) return;
+    const prefs = await resp.json();
+    const only = {};
+    taken.forEach(k => { if (k in prefs) only[k] = prefs[k]; });
+    // Settings changed here meanwhile are not undone: only those taken over are applied
+    applyAllUserPreferences(only);
+    if (_prefsBaseline) taken.forEach(k => { _prefsBaseline[k] = JSON.parse(JSON.stringify(getAllUserPreferences()[k] ?? null)); });
+    showToast(taken.length === 1 ? 'A setting you changed on another machine is used here too.' : `${taken.length} settings you changed on other machines are used here too.`, 'info');
+  } catch (e) {
+    console.warn('Could not apply settings from other machines:', e);
   }
 }
 
@@ -11516,6 +11566,12 @@ async function loadUsersTable() {
       const tfRes = await fetch('/api/auth/2fa/accounts');
       if (tfRes.ok) ((await tfRes.json()).accounts || []).forEach(a => { tfMap[a.username] = a; });
     } catch (_) {}
+    // Fleet login names from other machines that act as an account here (#198)
+    const linkMap = {};
+    try {
+      const linkRes = await fetch('/api/admin/fleet-links');
+      if (linkRes.ok) ((await linkRes.json()).links || []).forEach(l => { (linkMap[l.username] ||= []).push(l.name); });
+    } catch (_) {}
 
     if (usersRes.ok) {
       const users = await usersRes.json();
@@ -11637,6 +11693,11 @@ async function loadUsersTable() {
                   <label class="adm-field-label">Shell in the terminal</label>
                   <input type="text" id="user-shell-${safeUname}" list="terminal-shell-presets" class="pane-quick-filter" value="${escapeHtml(u.shell || '')}" style="width: 100%; height: 28px; padding: 4px 8px; font-size: 12px;" placeholder="System Default (/etc/passwd)">
                 </div>
+                <div style="grid-column: span 2;">
+                  <label class="adm-field-label" for="user-fleet-${safeUname}">Also accept Fleet logins named</label>
+                  <input type="text" id="user-fleet-${safeUname}" class="pane-quick-filter" value="${escapeHtml((linkMap[u.username] || []).join(', '))}" style="width: 100%; height: 28px; padding: 4px 8px; font-size: 12px;" placeholder="Names this person has on your other machines, like alex" autocomplete="off" spellcheck="false">
+                  <div class="adm-field-hint" style="margin-top: 3px;">When another machine in your Fleet opens this one as one of these names, it works here as ${safeUname}, with this account's role, folders and two-factor rules. Separate names with commas.</div>
+                </div>
               </div>
 
               <div>
@@ -11749,6 +11810,7 @@ async function saveUserRbac(username) {
   const shellInput = document.getElementById(`user-shell-${username}`);
   const disabledCb = document.getElementById(`user-disabled-${username}`);
   const emailInput = document.getElementById(`user-email-${username}`);
+  const fleetInput = document.getElementById(`user-fleet-${username}`);
   const role = roleSelect?.value || 'user';
   const home_dir = homeInput?.value || '/';
   const shell = shellInput ? (shellInput.value.trim() || '') : null;
@@ -11792,7 +11854,8 @@ async function saveUserRbac(username) {
         allowed_plugins: allowed_plugins.length > 0 ? allowed_plugins : ['*'],
         blocked_plugins: blocked_plugins,
         is_disabled: is_disabled,
-        ...(emailInput ? { email: emailInput.value.trim() } : {})
+        ...(emailInput ? { email: emailInput.value.trim() } : {}),
+        ...(fleetInput ? { fleet_names: fleetInput.value.split(',').map(n => n.trim()).filter(Boolean) } : {})
       })
     });
 
@@ -27819,6 +27882,15 @@ function openSettingsModal() {
     dblclickCheckbox.onchange = (e) => {
       App.dblclickUpDir = e.target.checked;
       localStorage.setItem('cd_dblclick_up', e.target.checked);
+      queueSaveUserPreferencesToServer();
+    };
+  }
+
+  const fleetFollowCheckbox = document.getElementById('setting-fleet-settings-follow');
+  if (fleetFollowCheckbox) {
+    fleetFollowCheckbox.checked = localStorage.getItem('cd_fleet_settings_follow') !== 'false';
+    fleetFollowCheckbox.onchange = (e) => {
+      localStorage.setItem('cd_fleet_settings_follow', e.target.checked ? 'true' : 'false');
       queueSaveUserPreferencesToServer();
     };
   }

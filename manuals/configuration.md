@@ -33,13 +33,13 @@ When you open Brum, the browser shows its own copy first and then takes the mach
 
 A few things to know:
 
-- **A brand-new Brum, or a new account, starts from Brum's own defaults.** When the machine has nothing saved for you yet, the browser forgets what it remembered and the page opens again with Brum's defaults. What a browser remembered may belong to another account, or to an older Brum at the same address, so it is never taken over.
-- **Each Fleet machine keeps its own copy.** Settings made on one machine do not follow you to another machine in the Fleet.
+- **A brand-new Brum, or a new account, starts from your settings on your other Fleet machines, or else from Brum's own defaults.** When the machine has nothing saved for you yet, the browser forgets what it remembered and the page opens again. What a browser remembered may belong to another account, or to an older Brum at the same address, so it is never taken over.
+- **Your settings follow you to your other Fleet machines.** Each Fleet machine keeps its own copy, and a setting you change on one is passed on to the others straight away. A machine that was switched off asks the others when you open Brum on it, and says so when it takes something over. When the same setting was changed on two machines, the newest change wins. Your folders where panes start, which machine each pane shows, the list of Fleet machines, quick destinations, your own bin folder and hidden drives stay on each machine. Turn it off in **Settings → Account → Sync Between Devices → Take my settings to my other Fleet machines**; that turns it off on your other machines too. Where your account has another name on a machine, that machine needs a link; see [Different account names on different machines](fleet.md#different-account-names-on-different-machines).
 - **The machine name badge and the login page are not your own settings.** They belong to the machine, so everyone sees the same, in every browser. Admins set them in **Admin → Server Settings → Machine Name Badge & Login Page**.
 
 #### Starting over with default settings
 
-Open **Settings → Account → Sync Between Devices** and click **Reset to Brum's defaults**. Brum asks first. Then the machine's copy of your settings is removed, and this browser reloads with Brum's defaults. Your other browsers do the same the next time they open Brum.
+Open **Settings → Account → Sync Between Devices** and click **Reset to Brum's defaults**. Brum asks first. Then the machine's copy of your settings is removed, and this browser reloads with Brum's defaults. Your other browsers do the same the next time they open Brum. The reset is for this machine only: your other Fleet machines keep your settings, and settings changed there before the reset do not come back; ones you change there later do.
 
 Only personal settings are reset. Notes kept in the browser, game scores and where tool windows were placed are left alone, and so are Server Settings, Fleet machines and everything else an admin sets.
 
@@ -717,7 +717,7 @@ When routed through the Fleet Gateway Hub (`/api/fleet/proxy/:node_id`), all com
 
 ## Folder Rules
 
-On each machine, admins can say who may read a folder, write in it, or not touch it: **Admin Panel → Folder Rules**, or `[[access.rules]]` in `config.toml`.
+On each machine, admins can say who may read a folder, write in it, or not touch it: **Admin Settings → Folder Rules**, or `[[access.rules]]` in `config.toml`.
 
 ```toml
 [[access.rules]]
@@ -734,14 +734,14 @@ access = "none"
 * **Limit and open**: a rule can make a folder read only or closed for someone, and it can also open a folder outside their own folders (read, or read and write). A storage root marked read-only stays read-only.
 * **Whole folders**: a folder that holds something closed to a person cannot be copied, downloaded, packed or backed up by them as a whole, and a folder holding something they may not change cannot be deleted, moved or renamed by them as a whole. Search and Compare leave such files out.
 * **Admins** are not limited by rules (they can change them anyway).
-* **Changes apply at once**, and adding or removing a rule is recorded in the activity log. Rules from `config.toml` show in the Admin Panel with a `config.toml` badge and are changed there.
+* **Changes apply at once**, and adding or removing a rule is recorded in the activity log. Rules from `config.toml` show in the Admin Settings with a `config.toml` badge and are changed there.
 * **Fleet**: someone signing in from another Fleet machine gets this machine's rules, and this machine's own settings for their account (home folder and allowed folders), not those of the machine where they signed in. In the Fleet manager, **Folder rules** shows a machine's rules (for admins there).
 
 ---
 
 ## Activity Log
 
-Each Brum keeps a record of who changed which files on it: **Admin Panel → Activity Log** (admins only).
+Each Brum keeps a record of who changed which files on it: **Admin Settings → Activity Log** (admins only).
 
 * **What is recorded**: saving, new folders, renaming, deleting (to the trash or for good), copying and moving (also between Fleet machines), uploads, packing and unpacking archives, permissions and owners, shares, the trash, user accounts and API tokens, server settings (changes, moves from `config.toml`, and new addresses kept or undone), and saving `config.toml` from the web editor. Each entry has the time, the person, what happened, the path and more details; failures are marked with their reason, refusals included.
 * **Fleet**: a change made through the Fleet is recorded on the machine where it happens, under the person's name, so each machine has its own complete record. Removals sent by another Brum (backups, syncing) are recorded one by one; files arriving from another Brum are recorded as the copy or backup on the Brum that runs it.

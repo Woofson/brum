@@ -706,6 +706,10 @@ pub struct UpdateUserRbacRequest {
     /// The account's email address (#207); left out keeps it, "" removes it
     #[serde(default)]
     pub email: Option<String>,
+    /// Fleet login names from other machines that act as this account here (#198);
+    /// left out keeps them, an empty list removes them
+    #[serde(default)]
+    pub fleet_names: Option<Vec<String>>,
 }
 
 async fn handle_update_user_rbac_inner(
@@ -754,6 +758,18 @@ async fn handle_update_user_rbac_inner(
         }
     }
 
+    // Fleet login names (#198) first: a name that cannot be linked changes nothing
+    if let Some(names) = payload.fleet_names.as_ref() {
+        let before: Vec<String> = state.auth.fleet_name_links().unwrap_or_default()
+            .into_iter().filter(|(_, u)| u == &username).map(|(n, _)| n).collect();
+        let after = state.auth.set_fleet_names(&username, names).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        let norm = |v: &[String]| { let mut v: Vec<String> = v.iter().map(|n| n.to_lowercase()).collect(); v.sort(); v };
+        if norm(&before) != norm(&after) {
+            let detail = if after.is_empty() { "none".to_string() } else { after.join(", ") };
+            crate::tools::activity::record(&claims.sub, "fleet names linked", &username, &detail, true);
+        }
+    }
+
     let updated = state.auth.update_user_rbac(
         &username,
         &payload.role,
@@ -780,6 +796,18 @@ async fn handle_update_user_rbac_inner(
     }
 
     Ok(Json(serde_json::json!({ "success": updated })))
+}
+
+/// #198: which Fleet login names act as which account here
+pub async fn handle_list_fleet_links(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let claims = extract_claims_or_local(&state, &headers)?;
+    require_admin(&claims)?;
+    let links = state.auth.fleet_name_links().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let list: Vec<serde_json::Value> = links.into_iter().map(|(name, username)| serde_json::json!({ "name": name, "username": username })).collect();
+    Ok(Json(serde_json::json!({ "links": list })))
 }
 
 pub async fn handle_list_users(
@@ -1153,6 +1181,8 @@ pub async fn handle_patch_user_preferences(
         .ok_or_else(|| (StatusCode::BAD_REQUEST, "Expected an object of changed settings".to_string()))?;
     state.auth.merge_user_preferences(&claims.sub, changes)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to save user preferences: {}", e)))?;
+    // The settings follow the person to their other Fleet machines (#196 step 5)
+    crate::server::settings_sync::pass_on(&state, &claims, changes);
 
     Ok(Json(serde_json::json!({ "success": true })))
 }

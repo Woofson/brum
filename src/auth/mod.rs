@@ -337,6 +337,10 @@ pub struct AuthManager {
     user_status_cache: Arc<Mutex<HashMap<String, (String, bool, i64, Instant)>>>,
     /// This machine's own home folder and allowed folders per account (#193), cached with the status
     user_scope_cache: Arc<Mutex<HashMap<String, (Option<String>, Option<String>)>>>,
+    /// #198: where a Fleet login name is linked to an account here: (account, is system account)
+    fleet_link_cache: Arc<Mutex<HashMap<String, FleetLinkHit>>>,
+    /// #198: logins already written to the Activity Log as linked, so each is written once
+    fleet_link_logged: Arc<Mutex<std::collections::HashSet<String>>>,
     db_path: String,
     jwt_secret: String,
     /// Sign-in and locking rules and the live state of this machine's logins (#206)
@@ -348,6 +352,9 @@ pub struct AuthManager {
     /// This machine's own random id, stamped into the logins it makes
     machine_id: String,
 }
+
+/// #198: a cached link lookup: (linked account and whether it is a system account, when looked up)
+type FleetLinkHit = (Option<(String, bool)>, Instant);
 
 pub fn sanitize_roots_json(roots_opt: Option<&str>, role: &str) -> String {
     if let Some(r_str) = roots_opt {
@@ -591,11 +598,33 @@ impl AuthManager {
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_share_logs_token ON share_access_logs (token)", []);
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_share_logs_share_id ON share_access_logs (share_id)", []);
 
+        // #198: Fleet login names from other machines that act as an account here
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS fleet_name_links (
+                fleet_name TEXT PRIMARY KEY COLLATE NOCASE,
+                username TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )",
+            [],
+        )?;
+
         conn.execute(
             "CREATE TABLE IF NOT EXISTS user_preferences (
                 username TEXT PRIMARY KEY,
                 preferences_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            )",
+            [],
+        )?;
+        // #196 step 5: when each setting was last changed (unix milliseconds, JSON object; "*" is
+        // the time the whole copy started), so the newest change wins between Fleet machines
+        let _ = conn.execute("ALTER TABLE user_preferences ADD COLUMN key_times TEXT", []);
+        // When an account last went back to Brum's defaults here: older settings from other
+        // machines are not brought back over the reset
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS preference_resets (
+                username TEXT PRIMARY KEY,
+                reset_at INTEGER NOT NULL
             )",
             [],
         )?;
@@ -779,6 +808,8 @@ impl AuthManager {
             read_pool: Arc::new(Mutex::new(Vec::new())),
             user_status_cache: Arc::new(Mutex::new(HashMap::new())),
             user_scope_cache: Arc::new(Mutex::new(HashMap::new())),
+            fleet_link_cache: Arc::new(Mutex::new(HashMap::new())),
+            fleet_link_logged: Arc::new(Mutex::new(std::collections::HashSet::new())),
             db_path: db_path.to_string(),
             jwt_secret: effective_jwt_secret,
             sessions: session::Tracker::new(rules, locked),
@@ -1507,6 +1538,7 @@ impl AuthManager {
         let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
         let affected = conn.execute("DELETE FROM users WHERE username = ?1", params![username])?;
         conn.execute("DELETE FROM two_factor WHERE username = ?1", params![username])?;
+        conn.execute("DELETE FROM fleet_name_links WHERE username = ?1", params![username])?;
         conn.execute("DELETE FROM trusted_devices WHERE username = ?1", params![username])?;
         conn.execute("DELETE FROM password_resets WHERE username = ?1", params![username])?;
         conn.execute("DELETE FROM email_codes WHERE username = ?1", params![username])?;
@@ -2001,6 +2033,20 @@ impl AuthManager {
 
         let mut claims = token_data.claims;
 
+        // A login made by another Fleet machine carries that machine's view of the account
+        let made_here = claims.origin.as_deref().is_none_or(|o| o == self.machine_id);
+
+        // #198: a login from another Fleet machine whose name is linked here acts as the linked
+        // account. Only this machine's admins make links; logins made here and API tokens never
+        // change, and a real account with the login's name here always wins over a link.
+        let mut linked_from: Option<String> = None;
+        if !made_here && claims.token_id.is_none() {
+            if let Some((target, is_system)) = self.fleet_link_target(&claims.sub) {
+                linked_from = Some(std::mem::replace(&mut claims.sub, target));
+                claims.is_pam = is_system;
+            }
+        }
+
         // 1. If it's a persistent API token with a token_id, check read pool to ensure it's not revoked / expired
         if let Some(ref tid) = claims.token_id {
             let conn = self.get_read_conn()?;
@@ -2050,8 +2096,6 @@ impl AuthManager {
             }
         };
 
-        // A login made by another Fleet machine carries that machine's view of the account
-        let made_here = claims.origin.as_deref().is_none_or(|o| o == self.machine_id);
         // Home folder of a system account that has no record here yet, as this machine sees it
         let mut local_home: Option<String> = None;
         let (db_role, is_disabled, generation) = match cached_status {
@@ -2077,6 +2121,9 @@ impl AuthManager {
                     }
                     None => {
                         if !claims.is_pam {
+                            if !made_here {
+                                return Err("This account does not exist on this machine".into());
+                            }
                             return Err("User account no longer exists".into());
                         }
                         if made_here {
@@ -2141,7 +2188,142 @@ impl AuthManager {
         }
         self.apply_owner_scope_to_api_token(&mut claims)?;
 
+        if let Some(from) = linked_from {
+            self.log_linked_login(&from, &claims);
+        }
         Ok(claims)
+    }
+
+    /// #198: the account a Fleet login name is linked to here, with whether it is a system
+    /// account. None without a link, or when an account with that name exists here.
+    fn fleet_link_target(&self, name: &str) -> Option<(String, bool)> {
+        let key = name.to_lowercase();
+        let now = Instant::now();
+        if let Some((hit, at)) = self.fleet_link_cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
+            if now.duration_since(at) < StdDuration::from_secs(5) {
+                return hit;
+            }
+        }
+        let found = (|| {
+            let conn = self.get_read_conn().ok()?;
+            let target: String = conn
+                .query_row("SELECT username FROM fleet_name_links WHERE fleet_name = ?1", params![name], |r| r.get(0))
+                .optional().ok()??;
+            let own_account = conn
+                .query_row("SELECT 1 FROM users WHERE username = ?1", params![name], |_| Ok(()))
+                .optional().ok()?.is_some();
+            if own_account {
+                return None;
+            }
+            let is_system: i64 = conn
+                .query_row("SELECT COALESCE(is_pam, 0) FROM users WHERE username = ?1", params![target], |r| r.get(0))
+                .optional().ok()??;
+            drop(conn);
+            if Self::system_account_exists(name) {
+                return None;
+            }
+            Some((target, is_system != 0))
+        })();
+        if let Ok(mut cache) = self.fleet_link_cache.lock() {
+            cache.insert(key, (found.clone(), now));
+        }
+        found
+    }
+
+    /// Whether this computer has an account (Linux or Windows login) with this name
+    fn system_account_exists(name: &str) -> bool {
+        #[cfg(not(windows))]
+        {
+            let Ok(c) = std::ffi::CString::new(name) else { return false };
+            // SAFETY: c is a valid NUL-terminated string; the result is only tested for null
+            !unsafe { libc::getpwnam(c.as_ptr()) }.is_null()
+        }
+        #[cfg(windows)]
+        {
+            windows::lookup_windows_account(name).is_some()
+        }
+    }
+
+    /// Writes a linked Fleet login to the Activity Log, once per login
+    fn log_linked_login(&self, from: &str, claims: &Claims) {
+        let key = format!("{from}\n{}", claims.sid.clone().unwrap_or_else(|| claims.iat.to_string()));
+        let first = self.fleet_link_logged.lock().map(|mut seen| {
+            if seen.len() > 10_000 {
+                seen.clear();
+            }
+            seen.insert(key)
+        }).unwrap_or(false);
+        if first {
+            crate::tools::activity::record(
+                &claims.sub,
+                "fleet login linked",
+                from,
+                &format!("Fleet login {from} from another Fleet machine acting as {}", claims.sub),
+                true,
+            );
+        }
+    }
+
+    /// #198: every link here: (Fleet login name, account), sorted by account
+    pub fn fleet_name_links(&self) -> Result<Vec<(String, String)>, Box<dyn std::error::Error + Send + Sync>> {
+        let conn = self.get_read_conn()?;
+        let mut stmt = conn.prepare("SELECT fleet_name, username FROM fleet_name_links ORDER BY username, fleet_name")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    /// #198: the Fleet login names that act as `username` here, replacing the earlier ones.
+    /// Refused (nothing changes) when a name is not usable; the message says why.
+    pub fn set_fleet_names(&self, username: &str, names: &[String]) -> Result<Vec<String>, String> {
+        let mut clean: Vec<String> = Vec::new();
+        for raw in names {
+            let n = raw.trim();
+            if n.is_empty() || clean.iter().any(|c| c.eq_ignore_ascii_case(n)) {
+                continue;
+            }
+            if n.chars().count() > 128 || n.chars().any(|c| c.is_control() || c.is_whitespace() || c == ',') {
+                return Err(format!("\"{n}\" cannot be an account name."));
+            }
+            if n.eq_ignore_ascii_case(username) {
+                return Err(format!("\"{n}\" is this account's own name; logins with it get in without a link."));
+            }
+            clean.push(n.to_string());
+        }
+        if clean.len() > 20 {
+            return Err("At most 20 names can be linked to one account.".into());
+        }
+        let mut conn = self.db.lock().map_err(|_| "Database is busy".to_string())?;
+        let exists = |conn: &Connection, name: &str| -> Result<bool, String> {
+            conn.query_row("SELECT 1 FROM users WHERE username = ?1 COLLATE NOCASE", params![name], |_| Ok(()))
+                .optional().map(|r| r.is_some()).map_err(|e| e.to_string())
+        };
+        if !exists(&conn, username)? {
+            return Err("This account does not exist.".into());
+        }
+        for n in &clean {
+            if exists(&conn, n)? || Self::system_account_exists(n) {
+                return Err(format!("\"{n}\" is already an account on this machine, so Fleet logins with that name sign in as it. Link a name that has no account here."));
+            }
+            let other: Option<String> = conn
+                .query_row("SELECT username FROM fleet_name_links WHERE fleet_name = ?1 AND username <> ?2", params![n, username], |r| r.get(0))
+                .optional().map_err(|e| e.to_string())?;
+            if let Some(other) = other {
+                return Err(format!("\"{n}\" is already linked to {other}. A name can be linked to one account only."));
+            }
+        }
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM fleet_name_links WHERE username = ?1", params![username]).map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp();
+        for n in &clean {
+            tx.execute("INSERT INTO fleet_name_links (fleet_name, username, created_at) VALUES (?1, ?2, ?3)", params![n, username, now])
+                .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        drop(conn);
+        if let Ok(mut cache) = self.fleet_link_cache.lock() {
+            cache.clear();
+        }
+        Ok(clean)
     }
 
     /// A system account of this machine as a direct sign-in here would see it: (role, home folder).
@@ -2430,12 +2612,42 @@ impl AuthManager {
 
     pub fn save_user_preferences(&self, username: &str, preferences_json: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+        // A whole copy saved by a browser does not count as newer than other machines' changes:
+        // a new copy starts at the last reset here (or at 0), an existing one keeps its times
+        let times = match Self::read_prefs_row(&conn, username) {
+            Some((_, times)) => times,
+            None => {
+                let reset_at: i64 = conn
+                    .query_row("SELECT reset_at FROM preference_resets WHERE username = ?1", params![username], |r| r.get(0))
+                    .unwrap_or(0);
+                let mut t = serde_json::Map::new();
+                t.insert("*".into(), reset_at.into());
+                t
+            }
+        };
+        Self::write_prefs_row(&conn, username, preferences_json, &times)
+    }
+
+    /// The saved copy and its change times; None when nothing is saved
+    fn read_prefs_row(conn: &Connection, username: &str) -> Option<(serde_json::Map<String, serde_json::Value>, serde_json::Map<String, serde_json::Value>)> {
+        let (text, times): (String, Option<String>) = conn
+            .query_row("SELECT preferences_json, key_times FROM user_preferences WHERE username = ?1", params![username], |r| Ok((r.get(0)?, r.get(1)?)))
+            .ok()?;
+        let as_map = |t: &str| match serde_json::from_str::<serde_json::Value>(t) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
+        Some((as_map(&crate::secrets::open_preferences(&text)), times.as_deref().map(as_map).unwrap_or_default()))
+    }
+
+    fn write_prefs_row(conn: &Connection, username: &str, preferences_json: &str, times: &serde_json::Map<String, serde_json::Value>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let now = Utc::now().to_rfc3339();
+        let times = serde_json::to_string(times)?;
         conn.execute(
-            "INSERT INTO user_preferences (username, preferences_json, updated_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(username) DO UPDATE SET preferences_json = ?2, updated_at = ?3",
-            params![username, crate::secrets::seal_preferences(preferences_json), now],
+            "INSERT INTO user_preferences (username, preferences_json, updated_at, key_times)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(username) DO UPDATE SET preferences_json = ?2, updated_at = ?3, key_times = ?4",
+            params![username, crate::secrets::seal_preferences(preferences_json), now, times],
         )?;
         Ok(())
     }
@@ -2443,34 +2655,78 @@ impl AuthManager {
     /// Saves only the settings a browser changed (#200): each top-level key in `changes`
     /// replaces that key in the saved copy, a `null` removes it, and every other key stays as
     /// it is. Read and write happen under one lock, so two browsers saving at once both count.
+    /// Each changed setting is stamped with the time, for other Fleet machines (#196).
     pub fn merge_user_preferences(&self, username: &str, changes: &serde_json::Map<String, serde_json::Value>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
-        let current: Option<String> = conn
-            .query_row("SELECT preferences_json FROM user_preferences WHERE username = ?1", params![username], |r| r.get(0))
-            .ok();
-        let mut merged = match current.map(|c| crate::secrets::open_preferences(&c)) {
-            Some(text) => match serde_json::from_str::<serde_json::Value>(&text) {
-                Ok(serde_json::Value::Object(map)) => map,
-                _ => serde_json::Map::new(),
-            },
-            None => serde_json::Map::new(),
-        };
+        let (mut merged, mut times) = Self::read_prefs_row(&conn, username).unwrap_or_default();
+        let now = Utc::now().timestamp_millis();
         for (key, value) in changes {
             if value.is_null() {
                 merged.remove(key);
             } else {
                 merged.insert(key.clone(), value.clone());
             }
+            times.insert(key.clone(), now.into());
         }
         let text = serde_json::to_string(&serde_json::Value::Object(merged))?;
-        let now = Utc::now().to_rfc3339();
-        conn.execute(
-            "INSERT INTO user_preferences (username, preferences_json, updated_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(username) DO UPDATE SET preferences_json = ?2, updated_at = ?3",
-            params![username, crate::secrets::seal_preferences(&text), now],
-        )?;
-        Ok(())
+        Self::write_prefs_row(&conn, username, &text, &times)
+    }
+
+    /// #196 step 5: the saved copy with each setting's change time (0 when unknown)
+    pub fn preferences_with_times(&self, username: &str) -> Option<(serde_json::Map<String, serde_json::Value>, serde_json::Map<String, serde_json::Value>)> {
+        let conn = self.db.lock().ok()?;
+        let (prefs, times) = Self::read_prefs_row(&conn, username)?;
+        let start = times.get("*").and_then(|v| v.as_i64()).unwrap_or(0);
+        let mut out = serde_json::Map::new();
+        for key in prefs.keys().chain(times.keys()).filter(|k| k.as_str() != "*") {
+            out.insert(key.clone(), times.get(key).and_then(|v| v.as_i64()).unwrap_or(start).into());
+        }
+        Some((prefs, out))
+    }
+
+    /// #196 step 5: takes over the settings from another Fleet machine that changed there later
+    /// than here (a `null` removes the setting). Returns the settings that were taken over.
+    pub fn merge_newer_preferences(
+        &self,
+        username: &str,
+        changes: &serde_json::Map<String, serde_json::Value>,
+        times: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
+        let conn = self.db.lock().map_err(|_| "DB lock poisoned")?;
+        let row = Self::read_prefs_row(&conn, username);
+        let existed = row.is_some();
+        let (mut merged, mut local_times) = row.unwrap_or_else(|| {
+            let reset_at: i64 = conn
+                .query_row("SELECT reset_at FROM preference_resets WHERE username = ?1", params![username], |r| r.get(0))
+                .unwrap_or(0);
+            let mut t = serde_json::Map::new();
+            t.insert("*".into(), reset_at.into());
+            (serde_json::Map::new(), t)
+        });
+        let start = local_times.get("*").and_then(|v| v.as_i64()).unwrap_or(0);
+        let mut taken = Vec::new();
+        for (key, value) in changes {
+            if key == "*" {
+                continue;
+            }
+            let Some(theirs) = times.get(key).and_then(|v| v.as_i64()) else { continue };
+            let ours = local_times.get(key).and_then(|v| v.as_i64()).unwrap_or(start);
+            if theirs <= ours {
+                continue;
+            }
+            if value.is_null() {
+                merged.remove(key);
+            } else {
+                merged.insert(key.clone(), value.clone());
+            }
+            local_times.insert(key.clone(), theirs.into());
+            taken.push(key.clone());
+        }
+        if !taken.is_empty() || !existed && !merged.is_empty() {
+            let text = serde_json::to_string(&serde_json::Value::Object(merged))?;
+            Self::write_prefs_row(&conn, username, &text, &local_times)?;
+        }
+        Ok(taken)
     }
 
     pub fn reset_user_preferences(&self, username: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -2478,6 +2734,11 @@ impl AuthManager {
         conn.execute(
             "DELETE FROM user_preferences WHERE username = ?1",
             params![username],
+        )?;
+        conn.execute(
+            "INSERT INTO preference_resets (username, reset_at) VALUES (?1, ?2)
+             ON CONFLICT(username) DO UPDATE SET reset_at = ?2",
+            params![username, Utc::now().timestamp_millis()],
         )?;
         Ok(())
     }
@@ -4170,6 +4431,125 @@ mod tests {
         // root is an administrator here, but a login that is only a user stays a user
         assert_eq!(member.verify_token(&login("root", "user")).unwrap().role, "user");
         assert_eq!(member.verify_token(&login("root", "admin")).unwrap().role, "admin");
+    }
+
+    // #198: a Fleet login name linked to an account here acts as that account
+    #[test]
+    fn linked_fleet_names_act_as_the_linked_account() {
+        let tmp = tempdir().unwrap();
+        let key = "fleet-shared-secret-0123456789abcdef0123";
+        let open = |name: &str| AuthManager::new(&tmp.path().join(name).to_string_lossy(), key, 24, "builtin", "login", "admin", "Main-Admin-Pass-1!").unwrap();
+        let main = open("main.db");
+        let member = open("member.db");
+        main.create_user("alexq7", "Long-Password-123!", "admin", "/home/alexq7", Some("[\"*\"]")).unwrap();
+        member.create_user("samq7", "Long-Password-456!", "user", "/srv/samq7", Some("[\"/srv/samq7\"]")).unwrap();
+        let alex = main.get_user_by_username("alexq7").unwrap().unwrap();
+        let from_main = main.generate_login(&alex, false).unwrap();
+
+        // Without a link the member refuses the unknown name
+        assert!(member.verify_token(&from_main).is_err());
+
+        // With a link the login acts as samq7 with samq7's role and folders here, never alexq7's
+        assert_eq!(member.set_fleet_names("samq7", &[" alexq7 ".into(), "ALEXQ7".into()]).unwrap(), vec!["alexq7".to_string()]);
+        let c = member.verify_token(&from_main).unwrap();
+        assert_eq!(c.sub, "samq7");
+        assert_eq!(c.role, "user", "the role here counts, not the admin role on the other machine");
+        assert_eq!(c.home_dir, "/srv/samq7");
+        assert_eq!(c.allowed_roots.as_deref(), Some("[\"/srv/samq7\"]"));
+
+        // A login made on the member itself with the linked name is not rewritten (and has no account)
+        let own = member.mint_token_for_claims(&Claims { origin: None, ..main.verify_token(&from_main).unwrap() }).unwrap();
+        let own_claims = member.verify_token(&own);
+        assert!(own_claims.is_err() || own_claims.unwrap().sub == "alexq7");
+
+        // Names that cannot be linked change nothing
+        assert!(member.set_fleet_names("samq7", &["samq7".into()]).is_err(), "own name");
+        assert!(member.set_fleet_names("samq7", &["admin".into()]).is_err(), "an account here");
+        assert!(member.set_fleet_names("samq7", &["root".into()]).is_err() || cfg!(windows), "a system account here");
+        assert!(member.set_fleet_names("samq7", &["two words".into()]).is_err(), "not a name");
+        member.create_user("ottoq7", "Long-Password-789!", "user", "/srv/ottoq7", None).unwrap();
+        assert!(member.set_fleet_names("ottoq7", &["alexq7".into()]).is_err(), "already linked to another account");
+        assert!(member.set_fleet_names("nobody-here-q7", &["x9".into()]).is_err(), "no such account");
+        assert_eq!(member.fleet_name_links().unwrap(), vec![("alexq7".to_string(), "samq7".to_string())]);
+
+        // A real account with the login's name, made later, wins over the link
+        member.create_user("alexq7", "Long-Password-000!", "readonly", "/srv/alexq7", None).unwrap();
+        member.fleet_link_cache.lock().unwrap().clear();
+        member.user_status_cache.lock().unwrap().clear();
+        assert_eq!(member.verify_token(&from_main).unwrap().sub, "alexq7");
+        member.delete_user("alexq7").unwrap();
+        member.fleet_link_cache.lock().unwrap().clear();
+        assert_eq!(member.verify_token(&from_main).unwrap().sub, "samq7");
+
+        // Removing the names, or deleting the account, ends the link
+        member.set_fleet_names("samq7", &[]).unwrap();
+        assert!(member.verify_token(&from_main).is_err());
+        member.set_fleet_names("samq7", &["alexq7".into()]).unwrap();
+        member.delete_user("samq7").unwrap();
+        member.fleet_link_cache.lock().unwrap().clear();
+        assert!(member.fleet_name_links().unwrap().is_empty());
+        assert!(member.verify_token(&from_main).is_err());
+    }
+
+    // #198: two-factor rules of the linked account apply to the linked login
+    #[test]
+    fn linked_fleet_logins_follow_the_linked_accounts_two_factor() {
+        let tmp = tempdir().unwrap();
+        let key = "fleet-shared-secret-0123456789abcdef0123";
+        let open = |name: &str| AuthManager::new(&tmp.path().join(name).to_string_lossy(), key, 24, "builtin", "login", "admin", "Main-Admin-Pass-1!").unwrap();
+        let main = open("main.db");
+        let member = open("member.db");
+        main.create_user("alexq8", "Long-Password-123!", "user", "/home/alexq8", None).unwrap();
+        member.create_user("samq8", "Long-Password-456!", "user", "/srv/samq8", None).unwrap();
+        member.set_fleet_names("samq8", &["alexq8".into()]).unwrap();
+        let alex = main.get_user_by_username("alexq8").unwrap().unwrap();
+        let rules = session::SessionRules { require_2fa_roles: vec!["user".into()], ..member.sessions.rules() };
+        member.sessions.set_rules(rules);
+        assert!(member.verify_token(&main.generate_login(&alex, false).unwrap()).is_err(), "no code, 2FA required here");
+        assert_eq!(member.verify_token(&main.generate_login(&alex, true).unwrap()).unwrap().sub, "samq8");
+    }
+
+    // #196 step 5: settings from other Fleet machines are taken over only when changed later
+    #[test]
+    fn newer_settings_from_other_machines_win_setting_by_setting() {
+        let tmp = tempdir().unwrap();
+        let auth = AuthManager::new(&tmp.path().join("p.db").to_string_lossy(), "secret-key-123456789012345678901234", 24, "builtin", "login", "admin", "admin").unwrap();
+        let obj = |v: serde_json::Value| v.as_object().unwrap().clone();
+        // A whole copy saved by a browser claims no change time
+        auth.save_user_preferences("bolt", r#"{"theme":"zink","font_size":13}"#).unwrap();
+        let (_, t) = auth.preferences_with_times("bolt").unwrap();
+        assert_eq!(t["theme"], 0);
+        // A changed setting is stamped now
+        auth.merge_user_preferences("bolt", &obj(serde_json::json!({"font_size": 15}))).unwrap();
+        let (_, t) = auth.preferences_with_times("bolt").unwrap();
+        let stamped = t["font_size"].as_i64().unwrap();
+        assert!(stamped > 0);
+        // From another machine: the theme changed there later wins, the older font size does not
+        let taken = auth.merge_newer_preferences("bolt",
+            &obj(serde_json::json!({"theme": "nord", "font_size": 11, "editor_minimap": false})),
+            &obj(serde_json::json!({"theme": 5, "font_size": stamped - 1, "editor_minimap": stamped + 1}))).unwrap();
+        assert_eq!(taken, vec!["editor_minimap".to_string(), "theme".to_string()]);
+        let p: serde_json::Value = serde_json::from_str(&auth.get_user_preferences("bolt").unwrap().unwrap()).unwrap();
+        assert_eq!(p["theme"], "nord");
+        assert_eq!(p["font_size"], 15);
+        assert_eq!(p["editor_minimap"], false);
+        // The same again changes nothing; a removal that came later removes it here
+        assert!(auth.merge_newer_preferences("bolt", &obj(serde_json::json!({"theme": "nord"})), &obj(serde_json::json!({"theme": 5}))).unwrap().is_empty());
+        auth.merge_newer_preferences("bolt", &obj(serde_json::json!({"theme": null})), &obj(serde_json::json!({"theme": stamped + 5}))).unwrap();
+        let p: serde_json::Value = serde_json::from_str(&auth.get_user_preferences("bolt").unwrap().unwrap()).unwrap();
+        assert!(p.get("theme").is_none());
+
+        // Back to defaults here: settings changed elsewhere before the reset do not come back,
+        // later ones do
+        auth.reset_user_preferences("bolt").unwrap();
+        let reset_at = Utc::now().timestamp_millis();
+        auth.save_user_preferences("bolt", r#"{"font_size":13}"#).unwrap();
+        assert!(auth.merge_newer_preferences("bolt", &obj(serde_json::json!({"font_size": 18})), &obj(serde_json::json!({"font_size": reset_at - 60_000}))).unwrap().is_empty());
+        assert_eq!(auth.merge_newer_preferences("bolt", &obj(serde_json::json!({"font_size": 18})), &obj(serde_json::json!({"font_size": reset_at + 60_000}))).unwrap(), vec!["font_size".to_string()]);
+
+        // An account that never opened Brum here gets the settings straight away
+        assert_eq!(auth.merge_newer_preferences("newcomer", &obj(serde_json::json!({"theme": "nord"})), &obj(serde_json::json!({"theme": 7}))).unwrap(), vec!["theme".to_string()]);
+        assert!(auth.get_user_preferences("newcomer").unwrap().unwrap().contains("nord"));
     }
 
     #[test]

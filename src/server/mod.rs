@@ -19,6 +19,7 @@ pub mod access_handlers;
 pub mod settings_handlers;
 pub mod two_factor_handlers;
 pub mod email;
+pub mod settings_sync;
 
 pub use middleware::*;
 pub use auth_handlers::*;
@@ -150,6 +151,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/auth/profile", post(handle_update_profile))
         .route("/api/auth/avatar/:username", get(handle_get_user_avatar))
         .route("/api/auth/users", get(handle_list_users).post(handle_create_user))
+        .route("/api/admin/fleet-links", get(handle_list_fleet_links))
         .route("/api/auth/users/:username", delete(handle_delete_user).post(handle_update_user_rbac).put(handle_update_user_rbac))
         .route("/api/auth/users/:username/password", post(auth_handlers::handle_reset_user_password))
         .route("/api/auth/password", post(auth_handlers::handle_change_own_password))
@@ -169,6 +171,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/bookmarks", get(handle_list_bookmarks).post(handle_create_bookmark))
         .route("/api/bookmarks/:id", delete(handle_delete_bookmark))
         .route("/api/user/preferences", get(handle_get_user_preferences).post(handle_save_user_preferences).patch(handle_patch_user_preferences).delete(handle_reset_user_preferences))
+        .route("/api/user/preferences/fleet", get(settings_sync::handle_send).post(settings_sync::handle_receive))
+        .route("/api/user/preferences/fleet/bring-in", post(settings_sync::handle_bring_in))
         // Public Link Sharing & Advanced Sharing Center
         .route("/share/:token", get(handle_public_share_page))
         .route("/api/shares", get(handle_list_shares).post(handle_create_share))

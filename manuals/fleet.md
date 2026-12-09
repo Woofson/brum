@@ -10,7 +10,7 @@ This page covers setting one up, what you can do with it, and who can do what. A
 
 * **Each machine keeps its own files and its own rules.** Nothing is copied to a central place. When you open the NAS in a pane, your main Brum asks the NAS's Brum for the list, and the NAS's Brum decides what you may see.
 * **One login for all machines.** The machines share a secret that signs logins, so a login on the main Brum is accepted by the others. Pairing codes hand out that secret for you.
-* **Accounts with the same name.** A login is accepted, but the account must exist on the machine too. Admins and people who use several machines need an account with the same name on each one.
+* **Accounts with the same name.** A login is accepted, but the account must exist on the machine too. Admins and people who use several machines need an account with the same name on each one, or a link when the names differ: see [Different account names on different machines](#different-account-names-on-different-machines).
 * **Only your private network.** Brum is made for your home network or an overlay network (Tailscale, NetBird, WireGuard). Never put any machine of the Fleet on the open internet.
 
 ---
@@ -105,9 +105,24 @@ The details are in [Copying and Moving Between Machines](configuration.md#5-copy
 ## Who can do what
 
 * **Accounts**: each machine uses its own account settings (home folder, allowed folders, read-only role) for the person signed in, so a person's limits on the NAS are the NAS's, not the main Brum's.
-* **Folder rules**: on each machine, **Admin Panel → Folder Rules** says who may read a folder, write in it, or not touch it. See [Folder Rules](configuration.md#folder-rules).
+* **Folder rules**: on each machine, **Admin Settings → Folder Rules** says who may read a folder, write in it, or not touch it. See [Folder Rules](configuration.md#folder-rules).
+* **Different names**: a person who is `alex` on one machine and `sam` on another can be linked; see below.
+* **Your own settings** (theme, layout, columns and the rest) follow you to the other machines, with the newest change winning; folders and other things that belong to one machine stay there. See [Where Are My Settings Kept?](configuration.md#where-are-my-settings-kept).
 * **Read-only machines**: a machine set to `read_only = true` is never written to.
-* **Activity log**: each machine records who changed which files on it, also when the change came through the Fleet: **Admin Panel → Activity Log**, with a CSV download. See [Activity Log](configuration.md#activity-log).
+* **Activity log**: each machine records who changed which files on it, also when the change came through the Fleet: **Admin Settings → Activity Log**, with a CSV download. See [Activity Log](configuration.md#activity-log).
+
+### Different account names on different machines
+
+The same person often has different names: `alex` on the Linux machines, `sam` on the Windows PC. When the Linux Brum opens the Windows PC in a pane, the login says `alex`, and the Windows PC has no such account, so it refuses.
+
+Link the names on the machine that is opened (here the Windows PC): **Admin Settings → Users**, on the `sam` account, type `alex` in **Also accept Fleet logins named**, and **Save**. Logins named `alex` from the other machines then work there as `sam`: with sam's role, personal folder, allowed folders, folder rules and two-factor rules on that machine, and new files belong to sam.
+
+* **The opened machine decides.** Only its admins make links; the machine that sends the login cannot.
+* **Both ways means two links.** For the Windows PC to open the Linux machines too, link `sam` to the `alex` account on each Linux machine.
+* **One name, one account.** A name can be linked to one account only, and a name that already has an account on that machine cannot be linked. If an account with that name is made later, it wins and the link is not used.
+* **Only Fleet logins.** Signing in on the machine itself with the linked name does not work, and API tokens are never linked.
+* **Recorded.** Each linked login is written once to the machine's **Activity Log** ("Fleet login alex from another Fleet machine acting as sam"), and so are changes to the links.
+* **What a link allows.** Every machine of the Fleet can sign logins with any name (see [Safety](#safety)), so a link does not let more machines in; it decides which account a name gets on this machine.
 
 ---
 
@@ -136,7 +151,7 @@ When machines serve HTTPS ([HTTPS](configuration.md#https)), everything between 
 | What you see | What to check |
 | :--- | :--- |
 | The machine shows as offline | Brum runs there, listens on the network (`host = "0.0.0.0"`, not `127.0.0.1`), and the firewall lets port `3140` through from the main Brum. |
-| The machine says "unauthorized" | Both machines share the same secret (pair again with a new code), and your account exists on that machine with the same name. |
+| The machine says "unauthorized" or "This account does not exist on this machine" | Both machines share the same secret (pair again with a new code), and your account exists on that machine with the same name, or your name there is linked; see [Different account names on different machines](#different-account-names-on-different-machines). |
 | "This machine already uses a shared secret" when joining | The machine has `BRUM_JWT_SECRET`, `jwt_secret` or a secret file set. Remove it to join with a code, or give it the Fleet's secret by hand. |
 | "The code is wrong or has expired" | Codes work once, for 10 minutes. Make a new one. |
 | "The certificate of … is not trusted yet" or "… changed" | The machine uses Brum's own certificate. In **Manage Fleet** → **Add machine**, compare the fingerprint with the one that machine shows under **Server Settings → HTTPS**, then **Compare and trust**. |
