@@ -116,6 +116,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/system/exit", post(handle_system_exit))
         .route("/api/system/restart", post(handle_system_restart))
         .route("/api/system/usb", get(handle_list_usb))
+        .route("/api/system/metrics", get(handle_system_metrics))
         .route("/api/system/usb/mount", post(handle_mount_usb))
         .route("/api/system/usb/unmount", post(handle_unmount_usb))
         .route("/api/system/usb/eject", post(handle_eject_usb))

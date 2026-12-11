@@ -1369,3 +1369,25 @@ pub async fn handle_save_config_file(State(state): State<AppState>, headers: Hea
     crate::server::activity_handlers::log_result(who, "settings file saved", &path, String::new(), &r);
     r
 }
+
+/// System Dashboard (#188): this machine's figures. Admins see them, and the roles an admin
+/// allows in Server Settings. Other Fleet machines get them only while this machine shares them.
+pub async fn handle_system_metrics(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let claims = extract_claims_or_local(&state, &headers)?;
+    let dash = crate::server::settings_handlers::live_dashboard(&state);
+    let is_admin = claims.role.eq_ignore_ascii_case("admin") || claims.role.eq_ignore_ascii_case("root");
+    if !is_admin && !dash.allowed_roles.iter().any(|r| r.eq_ignore_ascii_case(&claims.role)) {
+        return Err((StatusCode::FORBIDDEN, "The System Dashboard on this machine is for admins. An admin can let other roles see it in Server Settings.".into()));
+    }
+    if !dash.share_with_fleet && state.auth.made_elsewhere(&claims) {
+        return Err((StatusCode::FORBIDDEN, "This machine does not share its figures with the Fleet.".into()));
+    }
+    let mut figures = tokio::task::spawn_blocking(crate::tools::metrics::snapshot)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    figures["access"] = serde_json::json!({ "admin": is_admin, "shared": dash.share_with_fleet });
+    Ok(Json(figures))
+}

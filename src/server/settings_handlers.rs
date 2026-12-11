@@ -38,6 +38,15 @@ fn next_start(file: Option<&toml::Table>, saved_now: &std::collections::BTreeMap
     saved::compose(file, saved_now)
 }
 
+/// The System Dashboard settings in force right now (#188): config.toml wins over what is saved
+pub fn live_dashboard(state: &AppState) -> crate::config::DashboardConfig {
+    let file = ConfigManager::read_config_file_table(state.config.server.config_file.as_deref());
+    let saved_now = state.auth.saved_config_settings();
+    saved::compose(file.as_ref(), &saved_now)
+        .map(|c| c.dashboard)
+        .unwrap_or_else(|_| state.config.dashboard.clone())
+}
+
 /// How this machine is shown right now (name badge, login page, tab title). These settings take
 /// effect as soon as they are saved, so they are read from what is saved instead of from the
 /// configuration Brum started with. A value in config.toml still wins, as at start-up.

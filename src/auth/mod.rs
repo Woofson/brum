@@ -2264,6 +2264,11 @@ impl AuthManager {
         }
     }
 
+    /// Whether a login was made by another Fleet machine (not by this one)
+    pub fn made_elsewhere(&self, claims: &Claims) -> bool {
+        claims.origin.as_deref().is_some_and(|o| o != self.machine_id)
+    }
+
     /// #198: every link here: (Fleet login name, account), sorted by account
     pub fn fleet_name_links(&self) -> Result<Vec<(String, String)>, Box<dyn std::error::Error + Send + Sync>> {
         let conn = self.get_read_conn()?;

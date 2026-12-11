@@ -43,6 +43,9 @@ futures-util = "0.3"
 portable-pty = "0.8"
 dirs = "5.0"
 libc = "0.2"
+# System Dashboard (#188): CPU, memory, disks, sensors, networks and processes; only the parts
+# used. 0.38 still builds with older Rust (1.88), as some Arch Linux machines have
+sysinfo = { version = "0.38", default-features = false, features = ["component", "disk", "network", "system"] }
 axum = { version = "0.7", features = ["ws", "multipart"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }

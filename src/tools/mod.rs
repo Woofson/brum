@@ -18,6 +18,7 @@ pub mod metadata;
 pub mod logviewer;
 pub mod trash;
 pub mod activity;
+pub mod metrics;
 pub mod pairing;
 pub mod fleet_tls;
 pub mod access;

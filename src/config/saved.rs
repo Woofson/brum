@@ -147,6 +147,9 @@ pub const SPECS: &[Spec] = &[
     s("proton.allow_download", Kind::Bool),
     s("rclone.allow_download", Kind::Bool),
     s("notes.notes_folder", Kind::Text(512)),
+    // System Dashboard (#188)
+    s("dashboard.allowed_roles", Kind::Roles),
+    s("dashboard.share_with_fleet", Kind::Bool),
     // Email (#207)
     s("email.enabled", Kind::Bool),
     s("email.host", Kind::Text(253)),
@@ -197,6 +200,9 @@ pub const LIVE: &[&str] = &[
     "ui.hostname_custom_bg",
     "ui.hostname_custom_border",
     "ui.hostname_custom_glow",
+    // The System Dashboard reads these each time (#188)
+    "dashboard.allowed_roles",
+    "dashboard.share_with_fleet",
     // Email is read from what is saved each time it is used (#207)
     "email.enabled",
     "email.host",

@@ -249,7 +249,7 @@ const BRUM_ACTIONS = new Set([
   'resetHiddenDrives', 'resetImageTransform', 'resetKeybindingsToDefaults',
   'resetLayoutGapsToDefault', 'resetMenuConfigToDefaults', 'resetPaneName', 'resetRenamerRules',
   'resetServerPreferences', 'resetSettingsAvatar', 'resetSingleKeybind', 'resetToolsMenuToDefault',
-  'resetWindowTitleSetting', 'resolveConflictChoice', 'loadAccessRules', 'accWhoKindChanged', 'addAccessRule', 'removeAccessRule', 'showFleetNodeRules', 'openFleetPairing', 'closeFleetPairing', 'fleetPairRemove', 'fleetCertTrust', 'fleetCertsLoad', 'openFleetJoin', 'fleetJoinRun', 'loadAdminActivity', 'loadMoreAdminActivity', 'downloadAdminActivity', 'openFleetwide', 'closeFleetwideWindow', 'minimizeFleetwideWindow', 'restoreFleetwideWindow', 'toggleFleetwideMaximize', 'dockFleetwideToActivePane', 'fwSetTab', 'fwPickGroup', 'fwToggleMachine', 'fwRunSearch', 'fwStop', 'fwOpenHit', 'fwRunSameFile', 'fwSameTick', 'fwSameCompare', 'fwRunSpace', 'openSendToMachines', 'fwSendUseSelection', 'fwSendStart', 'compareSyncPreview', 'compareSyncBack', 'compareSyncRun', 'compareSaveAsBackup', 'compareNodeChanged', 'restoreBackupWindow',
+  'resetWindowTitleSetting', 'resolveConflictChoice', 'loadAccessRules', 'accWhoKindChanged', 'addAccessRule', 'removeAccessRule', 'showFleetNodeRules', 'openFleetPairing', 'closeFleetPairing', 'fleetPairRemove', 'fleetCertTrust', 'fleetCertsLoad', 'openFleetJoin', 'fleetJoinRun', 'loadAdminActivity', 'loadMoreAdminActivity', 'downloadAdminActivity', 'openSysdash', 'closeSysdashWindow', 'minimizeSysdashWindow', 'restoreSysdashWindow', 'toggleSysdashMaximize', 'dockSysdashToActivePane', 'sdSetRefresh', 'sdRefreshNow', 'openFleetwide', 'closeFleetwideWindow', 'minimizeFleetwideWindow', 'restoreFleetwideWindow', 'toggleFleetwideMaximize', 'dockFleetwideToActivePane', 'fwSetTab', 'fwPickGroup', 'fwToggleMachine', 'fwRunSearch', 'fwStop', 'fwOpenHit', 'fwRunSameFile', 'fwSameTick', 'fwSameCompare', 'fwRunSpace', 'openSendToMachines', 'fwSendUseSelection', 'fwSendStart', 'compareSyncPreview', 'compareSyncBack', 'compareSyncRun', 'compareSaveAsBackup', 'compareNodeChanged', 'restoreBackupWindow',
   'restoreConverterModal', 'restoreFloatingCadStudio', 'restoreFloatingDiff',
   'restoreFloatingDiskUsage', 'restoreFloatingDuplicateFinder', 'restoreFloatingEditor',
   'restoreFloatingHexEditor', 'restoreFloatingLogViewer', 'restoreFloatingMediaPlayer',
@@ -1032,6 +1032,7 @@ const DEFAULT_TOOLS_MENU = [
   { id: 'diff', label: 'Compare', icon: 'assets/diff.webp', action: 'triggerDiff', desc: 'Compare two folders or two files, or find duplicates (F9)', visible: true },
   { id: 'search', label: 'Search', icon: 'assets/search.webp', action: 'openSearchModal', desc: 'Recursive filename, regex & size filter (Ctrl+F)', visible: true },
   { id: 'fleetwide', label: 'All machines', icon: 'globe', iconColor: 'var(--accent)', action: 'openFleetwide', desc: 'Search, compare a file, see free space and send files on every Fleet machine at once', visible: true },
+  { id: 'sysdash', label: 'System Dashboard', icon: 'activity', iconColor: 'var(--accent)', action: 'openSysdash', desc: 'CPU, memory, disks, temperatures and network of this machine and your Fleet', visible: true },
   { id: 'shares', label: 'Share Manager', icon: 'assets/sharemgr.webp', action: 'openSharesManager', desc: 'Manage public share links and guest dropboxes', visible: true },
   { id: 'sync', label: 'Backup & Sync', icon: 'assets/sync.webp', action: 'openSyncModal', desc: 'Back up folders, keep old versions, restore files', visible: true },
   { id: 'du', label: 'Disk Usage', icon: 'assets/amber-piechart.webp', action: 'openDiskUsageModal', desc: 'Treemap visualizer and heavy space consumer analyzer', visible: true },
@@ -4725,7 +4726,8 @@ function createPaneElement(pane, index) {
         'diff': '<img src="assets/diff.webp" alt="Compare" style="width: 14px; height: 14px; object-fit: contain; vertical-align: middle; margin-right: 4px;"> Compare',
         'compare': '<img src="assets/diff.webp" alt="Compare" style="width: 14px; height: 14px; object-fit: contain; vertical-align: middle; margin-right: 4px;"> Compare',
         'backup': '<img src="assets/sync.webp" alt="Backup & Sync" style="width: 14px; height: 14px; object-fit: contain; vertical-align: middle; margin-right: 4px;"> Backup &amp; Sync',
-        'fleetwide': '<i data-lucide="globe" style="width: 14px; height: 14px; color: var(--accent); vertical-align: middle; margin-right: 4px;"></i> All machines'
+        'fleetwide': '<i data-lucide="globe" style="width: 14px; height: 14px; color: var(--accent); vertical-align: middle; margin-right: 4px;"></i> All machines',
+        'sysdash': '<i data-lucide="activity" style="width: 14px; height: 14px; color: var(--accent); vertical-align: middle; margin-right: 4px;"></i> System Dashboard'
       };
       toolTitleHtml = toolTitles[tool] || escapeHtml(tool);
     }
@@ -6521,6 +6523,7 @@ async function loadPaneDirectory(paneIndex, targetPath, pushHistory = true, sele
       }
 
       if ((cleanPath.startsWith('sftp://') || cleanPath.startsWith('ssh://') || cleanPath.startsWith('smb://') || cleanPath.startsWith('\\\\') || cleanPath.startsWith('//')) && (resp.status === 401 || resp.status === 403 || errText.toLowerCase().includes('authentication failed') || errText.toLowerCase().includes('verify password') || errText.toLowerCase().includes('access is denied') || errText.toLowerCase().includes('logon failure'))) {
+        forgetStoredCredentials(cleanPath);
         promptRemoteCredentials(paneIndex, cleanPath);
         return;
       }
@@ -10630,6 +10633,8 @@ const SS_GROUPS = [
     keys: ['storage.roots', 'storage.allow_entire_system', 'server.root_path', 'storage.default_user_home_template', 'storage.auto_create_home_dirs', 'storage.home_fallback_scheme', 'storage.allow_remote_loopback', 'storage.sftp.host_key_checking'] },
   { id: 'fleet', icon: 'network', title: 'Fleet', desc: 'Working with the other Brum machines in your Fleet.',
     keys: ['fleet.enabled', 'fleet.transfer_jobs'] },
+  { id: 'dashboard', icon: 'activity', title: 'System Dashboard', desc: 'Who sees the figures of this machine: CPU, memory, disks, temperatures and network. Saved changes are used straight away, without a restart.',
+    keys: ['dashboard.allowed_roles', 'dashboard.share_with_fleet'] },
   { id: 'terminal', icon: 'terminal', title: 'Terminal', desc: 'The command line inside Brum.',
     keys: ['terminal.enabled', 'terminal.allow_roles', 'terminal.allow_virtual_users', 'terminal.drop_privileges'] },
   { id: 'chewtoys', icon: 'puzzle', title: 'Chewtoys', desc: 'Small add-on apps that run inside Brum.',
@@ -10699,6 +10704,8 @@ const SS_TEXT = {
   'fleet.enabled': { label: 'Work with other Brum machines', help: 'Off hides the Fleet and refuses connections from other machines.' },
   'fleet.transfer_jobs': { label: 'Copies between machines at the same time', help: 'The others wait their turn. 2 is a good balance.' },
   'terminal.enabled': { label: 'Allow the terminal', help: 'Off removes the command line for everyone.' },
+  'dashboard.allowed_roles': { label: 'Who may see the System Dashboard', help: 'One role per line, like admin. Other roles see CPU, memory, disks, temperatures and network; running programs and services are always for admins only.' },
+  'dashboard.share_with_fleet': { label: "Share this machine's figures with the Fleet", help: "Lets the System Dashboard on your other Fleet machines show this machine's figures, for the people allowed to see them there. Off keeps them on this machine only." },
   'terminal.allow_roles': { label: 'Roles that may use it', help: 'One per line, like admin. Anyone with the terminal can do anything their account can do on this machine.' },
   'terminal.allow_virtual_users': { label: 'Brum accounts may use it too', help: 'Brum accounts are not accounts of this machine, so their terminal runs as the account Brum runs as. Leave off unless you trust them fully.' },
   'terminal.drop_privileges': { label: 'Run as the signed-in person', help: 'When Brum runs as an administrator, the terminal runs as the person\'s own account instead.' },
@@ -19318,6 +19325,318 @@ function initDiffDragResize() {
   setupResizeHandle('diff-resize-corner', 'bottom-right');
 }
 
+// ---------------- SYSTEM DASHBOARD (#188): this machine's figures, and the Fleet's ----------------
+// Read-only. Figures are asked for only while the dashboard is open and the page is visible;
+// the short graphs are kept here in the page, never on the server.
+const sd = { node: 'local', bodyEl: null, timer: null, busy: false, data: null, error: null, history: {}, nodeName: '' };
+const SD_HISTORY = 60;
+const SD_REFRESH_CHOICES = [2, 3, 5, 10, 0];
+
+function sysdashBody() {
+  if (!sd.bodyEl) sd.bodyEl = document.getElementById('sysdash-body');
+  return sd.bodyEl;
+}
+
+function sdRefreshSeconds() {
+  const v = parseInt(localStorage.getItem('cd_dashboard_refresh') || '3', 10);
+  return SD_REFRESH_CHOICES.includes(v) ? v : 3;
+}
+
+function sdIsOpen() {
+  const win = document.getElementById('floating-sysdash-window');
+  const docked = App.panes.some(p => p.dockedTool === 'sysdash');
+  return docked || (win && win.style.display !== 'none' && win.style.display !== '');
+}
+
+function openSysdash() {
+  const toolsMenu = document.getElementById('tools-dropdown-menu');
+  if (toolsMenu) toolsMenu.classList.remove('active');
+  if (App.panes.some(p => p.dockedTool === 'sysdash')) {
+    sdStart();
+    return;
+  }
+  const win = document.getElementById('floating-sysdash-window');
+  const body = sysdashBody();
+  if (win && body && !win.contains(body)) win.appendChild(body);
+  const pill = document.getElementById('sysdash-pill');
+  if (pill) pill.style.display = 'none';
+  if (win) {
+    if (window.innerWidth <= 1024) {
+      win.style.left = '';
+      win.style.top = '';
+      win.style.width = '';
+      win.style.height = '';
+    }
+    win.style.display = 'flex';
+    bringFloatingWindowToFront(win);
+  }
+  initToolWindowDragResize('floating-sysdash-window', 'sysdash-window-header', 'cd_sysdash');
+  if (window.lucide) lucide.createIcons({ root: win });
+  bindActions(win);
+  sdStart();
+}
+
+function closeSysdashWindow() {
+  const win = document.getElementById('floating-sysdash-window');
+  if (win) win.style.display = 'none';
+  const pill = document.getElementById('sysdash-pill');
+  if (pill) pill.style.display = 'none';
+  sdStop();
+}
+
+function minimizeSysdashWindow() {
+  const win = document.getElementById('floating-sysdash-window');
+  const pill = document.getElementById('sysdash-pill');
+  if (win) win.style.display = 'none';
+  if (pill) pill.style.display = 'flex';
+  sdStop();
+}
+
+function restoreSysdashWindow() {
+  const win = document.getElementById('floating-sysdash-window');
+  const pill = document.getElementById('sysdash-pill');
+  if (pill) pill.style.display = 'none';
+  if (win) {
+    win.style.display = 'flex';
+    bringFloatingWindowToFront(win);
+  }
+  sdStart();
+}
+
+function toggleSysdashMaximize() {
+  const win = document.getElementById('floating-sysdash-window');
+  const btn = document.getElementById('sysdash-maximize-btn');
+  if (!win) return;
+  const isMax = win.classList.toggle('maximized');
+  if (btn) {
+    btn.innerHTML = `<i data-lucide="${isMax ? 'minimize-2' : 'maximize-2'}" style="width: 14px; height: 14px;"></i>`;
+    btn.title = isMax ? 'Restore Window' : 'Maximize Window';
+    if (window.lucide) lucide.createIcons({ root: btn });
+  }
+}
+
+function dockSysdashToActivePane() {
+  closeSysdashWindow();
+  dockToolToPane('sysdash', App.activePaneIndex);
+}
+
+function mountDockedSysdash(paneIndex) {
+  const host = document.getElementById(`docked-sysdash-host-${paneIndex}`);
+  const body = sysdashBody();
+  if (host && body) {
+    host.appendChild(body);
+    sdStart();
+  }
+}
+
+// Starts asking for figures (again); stops by itself when the dashboard is closed
+function sdStart() {
+  sdRenderBar();
+  sdRender();
+  sdTick();
+}
+
+function sdStop() {
+  clearTimeout(sd.timer);
+  sd.timer = null;
+}
+
+function sdSchedule() {
+  clearTimeout(sd.timer);
+  const secs = sdRefreshSeconds();
+  if (!secs) return;
+  sd.timer = setTimeout(sdTick, secs * 1000);
+}
+
+async function sdTick() {
+  clearTimeout(sd.timer);
+  if (!sdIsOpen()) return sdStop();
+  // A hidden page asks for nothing; it catches up when shown again
+  if (document.hidden) {
+    sd.timer = setTimeout(sdTick, 1000);
+    return;
+  }
+  if (sd.busy) return sdSchedule();
+  sd.busy = true;
+  try {
+    const resp = await fetch('/api/system/metrics');
+    if (!resp.ok) {
+      sd.error = (await resp.text()) || `The figures could not be read (${resp.status}).`;
+      sd.data = null;
+    } else {
+      sd.data = await resp.json();
+      sd.error = null;
+      sdRemember(sd.data);
+    }
+  } catch (e) {
+    sd.error = 'This machine did not answer.';
+  } finally {
+    sd.busy = false;
+  }
+  sdRender();
+  sdRenderBar();
+  sdSchedule();
+}
+
+// The last minutes of a few figures, for the small graphs
+function sdRemember(d) {
+  const push = (key, v) => {
+    const list = sd.history[key] || (sd.history[key] = []);
+    list.push(v);
+    if (list.length > SD_HISTORY) list.shift();
+  };
+  push('cpu', d.cpu?.usage || 0);
+  const mem = d.memory || {};
+  push('mem', mem.total ? (mem.used / mem.total) * 100 : 0);
+  const net = (d.networks || []).reduce((sum, n) => sum + (n.rx_rate || 0) + (n.tx_rate || 0), 0);
+  push('net', net);
+  const io = (d.disks || []).reduce((sum, x) => sum + (x.read_rate || 0) + (x.write_rate || 0), 0);
+  push('io', io);
+}
+
+function sdSetRefresh(value) {
+  localStorage.setItem('cd_dashboard_refresh', String(parseInt(value, 10) || 0));
+  sdRenderBar();
+  if (sdRefreshSeconds()) sdTick();
+  else sdStop();
+}
+
+function sdRefreshNow() {
+  sdTick();
+}
+
+function sdRenderBar() {
+  const bar = sysdashBody()?.querySelector('#sysdash-bar');
+  if (!bar) return;
+  const secs = sdRefreshSeconds();
+  const opts = SD_REFRESH_CHOICES.map(v => `<option value="${v}" ${v === secs ? 'selected' : ''}>${v ? `Every ${v} s` : 'Paused'}</option>`).join('');
+  const when = sd.data?.at ? new Date(sd.data.at).toLocaleTimeString() : '';
+  const name = sd.data?.machine?.hostname || getLocalHostDisplayName();
+  bar.innerHTML = `
+    <span class="sd-bar-title"><i data-lucide="monitor"></i> ${escapeHtml(name)}</span>
+    <span class="sd-bar-when">${when ? `Updated ${escapeHtml(when)}` : ''}</span>
+    <span class="sd-bar-spacer"></span>
+    <button class="btn btn-icon sd-bar-btn" data-on-click="sdRefreshNow" title="Refresh now"><i data-lucide="refresh-cw"></i></button>
+    <select class="settings-select sd-bar-select" title="How often the figures refresh" data-on-change="sdSetRefresh" data-change-args='[{"$": "value"}]'>${opts}</select>`;
+  bindActions(bar);
+  if (window.lucide) lucide.createIcons({ root: bar });
+}
+
+function sdSpark(values, max) {
+  const v = values || [];
+  if (v.length < 2) return '<svg class="sd-spark" viewBox="0 0 100 24" preserveAspectRatio="none"></svg>';
+  const top = Math.max(max || 0, ...v, 1);
+  const step = 100 / (SD_HISTORY - 1);
+  const start = (SD_HISTORY - v.length) * step;
+  const pts = v.map((x, i) => `${(start + i * step).toFixed(1)},${(23 - (x / top) * 22).toFixed(1)}`).join(' ');
+  return `<svg class="sd-spark" viewBox="0 0 100 24" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`;
+}
+
+function sdBar(pct, warnAt = 75, badAt = 90) {
+  const p = Math.max(0, Math.min(100, pct || 0));
+  const cls = p >= badAt ? 'sd-bad' : (p >= warnAt ? 'sd-warn' : '');
+  return `<div class="sd-meter ${cls}"><div style="width: ${p.toFixed(1)}%"></div></div>`;
+}
+
+function sdRate(bytesPerSec) {
+  return bytesPerSec == null ? '–' : `${formatBytes(bytesPerSec)}/s`;
+}
+
+function sdUptime(secs) {
+  const d = Math.floor(secs / 86400), h = Math.floor((secs % 86400) / 3600), m = Math.floor((secs % 3600) / 60);
+  if (d) return `${d} day${d === 1 ? '' : 's'}, ${h} h`;
+  if (h) return `${h} h ${m} min`;
+  return `${m} min`;
+}
+
+function sdCard(icon, title, inner, extraClass = '') {
+  return `<div class="sd-card ${extraClass}"><div class="sd-card-head"><i data-lucide="${icon}"></i> ${title}</div>${inner}</div>`;
+}
+
+function sdRender() {
+  const view = sysdashBody()?.querySelector('#sysdash-view');
+  if (!view) return;
+  if (sd.error && !sd.data) {
+    view.innerHTML = `<div class="sd-empty"><i data-lucide="lock"></i><div>${escapeHtml(sd.error)}</div></div>`;
+    if (window.lucide) lucide.createIcons({ root: view });
+    return;
+  }
+  const d = sd.data;
+  if (!d) {
+    view.innerHTML = '<div class="sd-empty"><i data-lucide="loader-2" class="spin"></i><div>Measuring…</div></div>';
+    if (window.lucide) lucide.createIcons({ root: view });
+    return;
+  }
+  view.innerHTML = sdDetailHtml(d);
+  bindActions(view);
+  if (window.lucide) lucide.createIcons({ root: view });
+}
+
+function sdDetailHtml(d) {
+  const h = sd.history;
+  const m = d.machine || {};
+  const cpu = d.cpu || {};
+  const mem = d.memory || {};
+  const memPct = mem.total ? (mem.used / mem.total) * 100 : 0;
+  const swapPct = mem.swap_total ? (mem.swap_used / mem.swap_total) * 100 : 0;
+
+  const system = sdCard('server', 'System', `
+    <dl class="sd-facts">
+      <dt>Name</dt><dd>${escapeHtml(m.hostname || '')}</dd>
+      <dt>System</dt><dd>${escapeHtml(m.os || '')}</dd>
+      <dt>Kernel</dt><dd>${escapeHtml(m.kernel || '')} <span class="sd-dim">${escapeHtml(m.arch || '')}</span></dd>
+      <dt>Running for</dt><dd>${escapeHtml(sdUptime(m.uptime || 0))}</dd>
+      <dt>Brum</dt><dd>${escapeHtml(m.brum_version || '')}</dd>
+    </dl>`);
+
+  const load = Array.isArray(cpu.load) ? `<div class="sd-sub">Load ${cpu.load.map(x => formatNumber(x, 2)).join(' · ')}</div>` : '';
+  const cores = (cpu.cores || []).map((c, i) => `<div class="sd-core" title="Core ${i + 1}: ${c}%"><div style="height: ${Math.max(2, Math.min(100, c))}%"></div></div>`).join('');
+  const cpuCard = sdCard('cpu', 'CPU', `
+    <div class="sd-big">${formatNumber(cpu.usage || 0, 0)}<small>%</small></div>
+    ${sdSpark(h.cpu, 100)}
+    <div class="sd-cores">${cores}</div>
+    <div class="sd-sub">${escapeHtml(cpu.model || '')}</div>
+    <div class="sd-sub">${cpu.logical || 0} threads${cpu.physical ? `, ${cpu.physical} cores` : ''}${cpu.mhz ? `, ${formatNumber(cpu.mhz / 1000, 1)} GHz` : ''}</div>
+    ${load}`);
+
+  const memCard = sdCard('memory-stick', 'Memory', `
+    <div class="sd-big">${formatNumber(memPct, 0)}<small>%</small></div>
+    ${sdSpark(h.mem, 100)}
+    ${sdBar(memPct)}
+    <div class="sd-sub">${formatBytes(mem.used)} of ${formatBytes(mem.total)} used · ${formatBytes(mem.available)} free</div>
+    ${mem.swap_total ? `<div class="sd-row-label">Swap</div>${sdBar(swapPct, 50, 80)}<div class="sd-sub">${formatBytes(mem.swap_used)} of ${formatBytes(mem.swap_total)}</div>` : '<div class="sd-sub">No swap</div>'}`);
+
+  const disks = (d.disks || []).map(x => {
+    const used = x.total - x.available;
+    const pct = x.total ? (used / x.total) * 100 : 0;
+    return `<div class="sd-item">
+      <div class="sd-item-head"><span class="sd-item-name" title="${escapeHtml(x.name)}">${escapeHtml(x.mount)}</span><span class="sd-dim">${escapeHtml(x.fs)}${x.removable ? ' · removable' : ''}</span></div>
+      ${sdBar(pct, 80, 92)}
+      <div class="sd-sub">${formatBytes(used)} of ${formatBytes(x.total)} · ${formatBytes(x.available)} free · read ${sdRate(x.read_rate)}, write ${sdRate(x.write_rate)}</div>
+    </div>`;
+  }).join('') || '<div class="sd-sub">No disks found.</div>';
+  const diskCard = sdCard('hard-drive', 'Disks', `${sdSpark(h.io)}<div class="sd-list">${disks}</div>`, 'sd-wide');
+
+  // Containers' and virtual machines' internal connections only show while they carry traffic
+  const virtual = n => /^(docker|br-|virbr|vnet|cni|flannel|tailscale-|zt)/i.test(n.name) && !(n.rx_rate || n.tx_rate);
+  const nets = (d.networks || []).filter(n => (n.total_rx || n.total_tx || (n.addresses || []).length) && !virtual(n)).map(n => `
+    <div class="sd-item">
+      <div class="sd-item-head"><span class="sd-item-name">${escapeHtml(n.name)}</span><span class="sd-dim">↓ ${sdRate(n.rx_rate)} · ↑ ${sdRate(n.tx_rate)}</span></div>
+      <div class="sd-sub">${(n.addresses || []).map(escapeHtml).join(', ') || 'No address'}</div>
+    </div>`).join('') || '<div class="sd-sub">No network connections found.</div>';
+  const netCard = sdCard('network', 'Network', `${sdSpark(h.net)}<div class="sd-list">${nets}</div>`, 'sd-wide');
+
+  const temps = (d.sensors || []).map(t => {
+    const crit = t.critical || 95;
+    const cls = t.temp >= crit - 5 ? 'sd-bad' : (t.temp >= crit - 20 ? 'sd-warn' : '');
+    return `<div class="sd-temp ${cls}"><span>${escapeHtml(t.label)}</span><strong>${formatNumber(t.temp, 0)} °C</strong></div>`;
+  }).join('');
+  const fans = (d.fans || []).map(f => `<div class="sd-temp"><span>${escapeHtml(f.label)}</span><strong>${formatNumber(f.rpm, 0)} rpm</strong></div>`).join('');
+  const sensorCard = sdCard('thermometer', 'Temperatures & Fans', (temps || fans) ? `<div class="sd-temps">${temps}${fans}</div>` : '<div class="sd-sub">This machine shows no sensors to Brum.</div>');
+
+  return `<div class="sd-grid">${cpuCard}${memCard}${sensorCard}${system}${diskCard}${netCard}</div>`;
+}
+
 // ---------------- ALL MACHINES (#192): actions over every Fleet machine at once ----------------
 // Each machine answers for itself through its usual Fleet connection, so machines that are off
 // or slow show as such instead of holding up the others.
@@ -25916,7 +26235,8 @@ function promptRemoteCredentials(paneIndex, targetPath) {
 
   const safeUri = sanitizeCredentials(targetPath);
   if (desc) desc.textContent = `Please enter credentials for remote destination: ${safeUri}`;
-  if (userIn) userIn.value = App.user?.username || 'root';
+  // The name in the address comes first; this Brum's account name only when there is none
+  if (userIn) userIn.value = parseRemoteAddress(targetPath)?.user || App.user?.username || 'root';
   if (passIn) passIn.value = '';
 
   showModal('remote-auth-modal');
@@ -25955,16 +26275,8 @@ function submitRemoteAuth() {
     authUri = `${scheme}://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${hostPort}/${rest}`;
   }
 
-  if (user && pass) {
-    extractAndStoreCredentials(authUri);
-    if (remember) {
-      App.sessionCredentials = App.sessionCredentials || {};
-      App.sessionCredentials[targetPath] = { user, pass, authUri };
-      try {
-        sessionStorage.setItem('cd_session_credentials', JSON.stringify(App.sessionCredentials));
-      } catch (_) {}
-    }
-  }
+  // Kept for the next folders on this server; a login the server turns down is forgotten again
+  if (user && pass && remember) extractAndStoreCredentials(authUri);
 
   loadPaneDirectory(paneIndex, authUri);
 }
@@ -34109,6 +34421,47 @@ function sanitizeCredentials(str) {
     .replace(/(:\/\/[^/@]+):([^@]+)@/g, '$1@');
 }
 
+/** Scheme family, user, server and port of a remote address like sftp://user@server:22/folder */
+function parseRemoteAddress(uri) {
+  const m = String(uri || '').match(/^([a-zA-Z0-9_-]+):\/\/([^/]*)/);
+  if (!m) return null;
+  const scheme = m[1].toLowerCase();
+  const family = (scheme === 'sftp' || scheme === 'ssh') ? 'ssh' : scheme;
+  const authority = m[2];
+  const at = authority.lastIndexOf('@');
+  const userInfo = at >= 0 ? authority.slice(0, at) : '';
+  const hostPort = at >= 0 ? authority.slice(at + 1) : authority;
+  let user = userInfo.split(':')[0];
+  try { user = decodeURIComponent(user); } catch (_) {}
+  if (family === 'smb' && user.includes(';')) user = user.split(';').pop();
+  const pm = hostPort.match(/^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/);
+  if (!pm) return null;
+  const defaultPort = family === 'ssh' ? 22 : (family === 'smb' ? 445 : 80);
+  return { family, user, host: pm[1], port: pm[2] ? parseInt(pm[2], 10) : defaultPort };
+}
+
+/** Forgets the remembered logins for the server of this address (all names, or only another name's) */
+function forgetStoredCredentials(uri, allNames = true) {
+  const target = parseRemoteAddress(uri);
+  if (!target || !App.sessionCredentials) return;
+  let changed = false;
+  for (const key of Object.keys(App.sessionCredentials)) {
+    const cred = App.sessionCredentials[key];
+    const at = parseRemoteAddress(key);
+    // The login itself knows its server and port; the key may leave the port out
+    const host = cred?.host || at?.host;
+    const port = cred?.port ? Number(cred.port) : at?.port;
+    const sameServer = at && at.family === target.family && host === target.host && port === target.port;
+    if (sameServer && (allNames || !cred || cred.user !== target.user)) {
+      delete App.sessionCredentials[key];
+      changed = true;
+    }
+  }
+  if (changed) {
+    try { sessionStorage.setItem('cd_session_credentials', JSON.stringify(App.sessionCredentials)); } catch (_) {}
+  }
+}
+
 function extractAndStoreCredentials(path) {
   if (!path || typeof path !== 'string' || !path.includes('://')) return;
   const match = path.match(/^([a-zA-Z0-9_-]+):\/\/([^:@/]+):([^@/]+)@([^/:]+)(?::(\d+))?(.*)$/);
@@ -34129,6 +34482,8 @@ function extractAndStoreCredentials(path) {
       }
     } catch (_) {}
 
+    // One login per server: a newer one replaces any older one (another name included)
+    forgetStoredCredentials(path, false);
     const schemes = (scheme === 'sftp' || scheme === 'ssh') ? ['sftp', 'ssh'] : [scheme];
     schemes.forEach(s => {
       App.sessionCredentials[`${s}://${encodeURIComponent(user)}@${hostPort}`] = { user, pass, host, port };
@@ -34167,8 +34522,14 @@ function resolveAuthUri(path) {
 
   if (!App.sessionCredentials) return path;
 
-  for (const key in App.sessionCredentials) {
-    const cred = App.sessionCredentials[key];
+  // The login for exactly this name, server and port comes first; then any for this server
+  const want = parseRemoteAddress(path);
+  const entries = Object.entries(App.sessionCredentials);
+  if (want) {
+    const exact = ([, c]) => c && c.host === want.host && Number(c.port) === want.port && (!want.user || c.user === want.user);
+    entries.sort((a, b) => Number(exact(b)) - Number(exact(a)));
+  }
+  for (const [key, cred] of entries) {
     if (!cred || !cred.pass) continue;
 
     const cleanPath = sanitizeCredentials(path);
@@ -43571,9 +43932,13 @@ function dockToolToPane(toolName, paneIndex) {
   else if (toolName === 'fleetwide') {
     closeFleetwideWindow();
   }
+  // 15. System Dashboard
+  else if (toolName === 'sysdash') {
+    closeSysdashWindow();
+  }
 
   rebuildPaneDOM(paneIndex);
-  showToast(`Docked ${toolName === 'fleetwide' ? 'ALL MACHINES' : toolName.toUpperCase()} into Pane ${paneIndex + 1}`, 'info');
+  showToast(`Docked ${toolName === 'fleetwide' ? 'ALL MACHINES' : (toolName === 'sysdash' ? 'SYSTEM DASHBOARD' : toolName.toUpperCase())} into Pane ${paneIndex + 1}`, 'info');
 }
 
 function undockToolFromPane(paneIndex) {
@@ -43592,6 +43957,11 @@ function undockToolFromPane(paneIndex) {
   if (tool === 'fleetwide') {
     const win = document.getElementById('floating-fleetwide-window');
     const body = fleetwideBody();
+    if (win && body && !win.contains(body)) win.appendChild(body);
+  }
+  if (tool === 'sysdash') {
+    const win = document.getElementById('floating-sysdash-window');
+    const body = sysdashBody();
     if (win && body && !win.contains(body)) win.appendChild(body);
   }
   if (['diff', 'compare', 'duplicates'].includes(tool)) {
@@ -43656,6 +44026,8 @@ function undockToolFromPane(paneIndex) {
     openSyncModal();
   } else if (tool === 'fleetwide') {
     openFleetwide();
+  } else if (tool === 'sysdash') {
+    openSysdash();
   } else if (tool.startsWith('plugin:') || tool.startsWith('chewtoy:')) {
     const pluginId = tool.replace(/^(plugin|chewtoy):/, '');
     openDynamicChewToy(pluginId);
@@ -43723,6 +44095,15 @@ function closeDockedTool(paneIndex) {
     if (win && body && !win.contains(body)) {
       win.appendChild(body);
     }
+  }
+
+  if (tool === 'sysdash') {
+    const win = document.getElementById('floating-sysdash-window');
+    const body = sysdashBody();
+    if (win && body && !win.contains(body)) {
+      win.appendChild(body);
+    }
+    sdStop();
   }
 
   if (tool === 'tageditor') {
@@ -44177,6 +44558,16 @@ function mountDockedTool(paneIndex) {
     bindActions(mount);
     setTimeout(() => {
       mountDockedFleetwide(paneIndex);
+    }, 50);
+  }
+  // 22. DOCKED SYSTEM DASHBOARD
+  else if (tool === 'sysdash') {
+    mount.innerHTML = `
+      <div class="docked-backup-box" style="display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden; background: var(--bg-panel);" id="docked-sysdash-host-${paneIndex}"></div>
+    `;
+    bindActions(mount);
+    setTimeout(() => {
+      mountDockedSysdash(paneIndex);
     }, 50);
   }
   // 20. DOCKED BACKUP & SYNC

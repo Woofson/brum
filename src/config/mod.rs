@@ -56,9 +56,27 @@ pub struct AppConfig {
     /// `[email]`: the mail server Brum sends from (password reset and security notices, #207)
     #[serde(default)]
     pub email: EmailConfig,
+    /// `[dashboard]`: who sees the System Dashboard, and whether this machine shares its figures (#188)
+    #[serde(default)]
+    pub dashboard: DashboardConfig,
     /// `[[access.rules]]`: who may read, write or not touch which folders on this machine (#193)
     #[serde(default)]
     pub access: AccessConfig,
+}
+
+/// The System Dashboard (#188): admins see it; other roles only when listed here (and then only
+/// the basic figures). Other Fleet machines may read this machine's figures unless switched off.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DashboardConfig {
+    pub allowed_roles: Vec<String>,
+    pub share_with_fleet: bool,
+}
+
+impl Default for DashboardConfig {
+    fn default() -> Self {
+        Self { allowed_roles: vec!["admin".to_string()], share_with_fleet: true }
+    }
 }
 
 /// The mail server Brum sends email through (#207). Off until an admin sets it up.
@@ -227,6 +245,7 @@ impl Default for AppConfig {
             rclone: crate::vfs::rclone::RcloneConfig::default(),
             activity: ActivityConfig::default(),
             email: EmailConfig::default(),
+            dashboard: DashboardConfig::default(),
             access: AccessConfig::default(),
         }
     }

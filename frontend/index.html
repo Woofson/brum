@@ -4967,6 +4967,38 @@
     <span>All machines</span>
   </div>
 
+  <!-- System Dashboard (#188): floating window; the body moves into a Panel when docked -->
+  <div class="floating-backup-window fw-window sd-window" id="floating-sysdash-window" style="display: none;" data-on-click="bringFloatingWindowToFront" data-click-args='[{"$": "el"}]'>
+    <div class="win-resize-handle win-resize-top" data-resize="top"></div>
+    <div class="win-resize-handle win-resize-bottom" data-resize="bottom"></div>
+    <div class="win-resize-handle win-resize-left" data-resize="left"></div>
+    <div class="win-resize-handle win-resize-right" data-resize="right"></div>
+    <div class="win-resize-handle win-resize-corner" data-resize="corner">
+      <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M9 1L1 9M9 5L5 9M9 9H9.01" stroke="rgba(255,255,255,0.4)" stroke-width="1.5" stroke-linecap="round"/></svg>
+    </div>
+    <div class="modal-header bk-window-header" id="sysdash-window-header">
+      <div style="display: flex; align-items: center; gap: 8px; overflow: hidden;">
+        <i data-lucide="activity" style="width: 16px; height: 16px; color: var(--accent); flex-shrink: 0;"></i>
+        <span class="chewtoy-brand-text" style="font-weight: 700; font-size: 13.5px;">System Dashboard</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 6px;">
+        <button class="btn btn-icon btn-sm desktop-only" data-on-click="dockSysdashToActivePane" title="Dock into Active Panel" style="width: 28px; height: 28px;"><i data-lucide="panel-left-close" style="width: 14px; height: 14px;"></i></button>
+        <button class="btn btn-icon btn-sm" id="sysdash-maximize-btn" data-on-click="toggleSysdashMaximize" title="Maximize Window" style="width: 28px; height: 28px;"><i data-lucide="maximize-2" style="width: 14px; height: 14px;"></i></button>
+        <button class="btn btn-icon btn-sm desktop-only" data-on-click="minimizeSysdashWindow" title="Minimize to Pill" style="width: 28px; height: 28px;"><i data-lucide="minus" style="width: 14px; height: 14px;"></i></button>
+        <button class="btn btn-icon btn-sm modal-close-btn" data-on-click="closeSysdashWindow" title="Close" style="width: 28px; height: 28px;"><i data-lucide="x" style="width: 14px; height: 14px;"></i></button>
+      </div>
+    </div>
+    <div class="bk-body" id="sysdash-body">
+      <div class="sd-bar" id="sysdash-bar"></div>
+      <div class="bk-view sd-view" id="sysdash-view"></div>
+    </div>
+  </div>
+
+  <div class="diskusage-pill bk-pill fw-pill" id="sysdash-pill" style="display: none;" data-on-click="restoreSysdashWindow" title="Click to restore System Dashboard">
+    <i data-lucide="activity" style="width: 14px; height: 14px; color: var(--accent);"></i>
+    <span>System Dashboard</span>
+  </div>
+
   <div class="diskusage-pill bk-pill" id="backup-pill" style="display: none;" data-on-click="restoreBackupWindow" title="Click to restore Backup &amp; Sync">
     <img src="assets/sync.webp" alt="" style="width: 14px; height: 14px; object-fit: contain;">
     <span>Backup &amp; Sync</span>
@@ -7191,11 +7223,11 @@
         </div>
         <div class="form-group">
           <label>Username:</label>
-          <input type="text" id="remote-auth-user" class="pane-quick-filter" style="width: 100%; padding: 8px;" placeholder="e.g. admin or root" />
+          <input type="text" id="remote-auth-user" class="pane-quick-filter" style="width: 100%; padding: 8px;" placeholder="e.g. admin or root" data-keydown-key="Enter" data-on-keydown="submitRemoteAuth" />
         </div>
         <div class="form-group">
           <label>Password:</label>
-          <input type="password" id="remote-auth-pass" class="pane-quick-filter" style="width: 100%; padding: 8px;" placeholder="Password" />
+          <input type="password" id="remote-auth-pass" class="pane-quick-filter" style="width: 100%; padding: 8px;" placeholder="Password" data-keydown-key="Enter" data-on-keydown="submitRemoteAuth" />
         </div>
         <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px;">
           <input type="checkbox" id="remote-auth-remember" checked />
