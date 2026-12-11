@@ -249,7 +249,7 @@ const BRUM_ACTIONS = new Set([
   'resetHiddenDrives', 'resetImageTransform', 'resetKeybindingsToDefaults',
   'resetLayoutGapsToDefault', 'resetMenuConfigToDefaults', 'resetPaneName', 'resetRenamerRules',
   'resetServerPreferences', 'resetSettingsAvatar', 'resetSingleKeybind', 'resetToolsMenuToDefault',
-  'resetWindowTitleSetting', 'resolveConflictChoice', 'loadAccessRules', 'accWhoKindChanged', 'addAccessRule', 'removeAccessRule', 'showFleetNodeRules', 'openFleetPairing', 'closeFleetPairing', 'fleetPairRemove', 'fleetCertTrust', 'fleetCertsLoad', 'openFleetJoin', 'fleetJoinRun', 'loadAdminActivity', 'loadMoreAdminActivity', 'downloadAdminActivity', 'openSysdash', 'closeSysdashWindow', 'minimizeSysdashWindow', 'restoreSysdashWindow', 'toggleSysdashMaximize', 'dockSysdashToActivePane', 'sdSetRefresh', 'sdRefreshNow', 'openFleetwide', 'closeFleetwideWindow', 'minimizeFleetwideWindow', 'restoreFleetwideWindow', 'toggleFleetwideMaximize', 'dockFleetwideToActivePane', 'fwSetTab', 'fwPickGroup', 'fwToggleMachine', 'fwRunSearch', 'fwStop', 'fwOpenHit', 'fwRunSameFile', 'fwSameTick', 'fwSameCompare', 'fwRunSpace', 'openSendToMachines', 'fwSendUseSelection', 'fwSendStart', 'compareSyncPreview', 'compareSyncBack', 'compareSyncRun', 'compareSaveAsBackup', 'compareNodeChanged', 'restoreBackupWindow',
+  'resetWindowTitleSetting', 'resolveConflictChoice', 'loadAccessRules', 'accWhoKindChanged', 'addAccessRule', 'removeAccessRule', 'showFleetNodeRules', 'openFleetPairing', 'closeFleetPairing', 'fleetPairRemove', 'fleetCertTrust', 'fleetCertsLoad', 'openFleetJoin', 'fleetJoinRun', 'loadAdminActivity', 'loadMoreAdminActivity', 'downloadAdminActivity', 'openSysdash', 'closeSysdashWindow', 'minimizeSysdashWindow', 'restoreSysdashWindow', 'toggleSysdashMaximize', 'dockSysdashToActivePane', 'sdSetRefresh', 'sdRefreshNow', 'sdShowMachine', 'openFleetwide', 'closeFleetwideWindow', 'minimizeFleetwideWindow', 'restoreFleetwideWindow', 'toggleFleetwideMaximize', 'dockFleetwideToActivePane', 'fwSetTab', 'fwPickGroup', 'fwToggleMachine', 'fwRunSearch', 'fwStop', 'fwOpenHit', 'fwRunSameFile', 'fwSameTick', 'fwSameCompare', 'fwRunSpace', 'openSendToMachines', 'fwSendUseSelection', 'fwSendStart', 'compareSyncPreview', 'compareSyncBack', 'compareSyncRun', 'compareSaveAsBackup', 'compareNodeChanged', 'restoreBackupWindow',
   'restoreConverterModal', 'restoreFloatingCadStudio', 'restoreFloatingDiff',
   'restoreFloatingDiskUsage', 'restoreFloatingDuplicateFinder', 'restoreFloatingEditor',
   'restoreFloatingHexEditor', 'restoreFloatingLogViewer', 'restoreFloatingMediaPlayer',
@@ -11037,7 +11037,7 @@ function ssRenderHttpsStatus() {
 function ssHttpsStatusHtml() {
   const h = SS.https;
   if (!h) return '<div class="ss-https-line">Checking…</div>';
-  const day = t => t ? new Date(t * 1000).toLocaleDateString() : '';
+  const day = t => t ? formatDateOnly(t) : '';
   const daysLeft = t => t ? Math.floor((t * 1000 - Date.now()) / 86400000) : null;
   const lines = [];
   if (h.serving) {
@@ -19328,7 +19328,10 @@ function initDiffDragResize() {
 // ---------------- SYSTEM DASHBOARD (#188): this machine's figures, and the Fleet's ----------------
 // Read-only. Figures are asked for only while the dashboard is open and the page is visible;
 // the short graphs are kept here in the page, never on the server.
-const sd = { node: 'local', bodyEl: null, timer: null, busy: false, data: null, error: null, history: {}, nodeName: '' };
+// One tab per machine; sd.node is the open one. The open tab refreshes at the chosen speed, the
+// others only now and then, to keep their coloured dots current.
+const sd = { node: null, bodyEl: null, timer: null, per: {}, history: {} };
+const SD_BACKGROUND_MS = 15000;
 const SD_HISTORY = 60;
 const SD_REFRESH_CHOICES = [2, 3, 5, 10, 0];
 
@@ -19431,6 +19434,7 @@ function mountDockedSysdash(paneIndex) {
 
 // Starts asking for figures (again); stops by itself when the dashboard is closed
 function sdStart() {
+  sdRenderTabs();
   sdRenderBar();
   sdRender();
   sdTick();
@@ -19448,6 +19452,70 @@ function sdSchedule() {
   sd.timer = setTimeout(sdTick, secs * 1000);
 }
 
+/** The machines the dashboard shows: this one first, then the Fleet's */
+function sdMachines() {
+  return typeof fwMachines === 'function' ? fwMachines() : [{ id: 'local', name: getLocalHostDisplayName(), local: true }];
+}
+
+function sdHasFleet() {
+  return sdMachines().length > 1;
+}
+
+/** The open tab: the one last looked at, if that machine is still in the Fleet */
+function sdCurrent() {
+  const all = sdMachines();
+  if (!sd.node) sd.node = localStorage.getItem('cd_dashboard_machine') || 'local';
+  if (!all.some(m => m.id === sd.node)) sd.node = 'local';
+  return sd.node;
+}
+
+function sdShowMachine(id) {
+  sd.node = id || 'local';
+  localStorage.setItem('cd_dashboard_machine', sd.node);
+  sdRenderTabs();
+  sdRenderBar();
+  sdRender();
+  sdTick();
+}
+
+/** Why a machine gave no figures, in plain words */
+function sdFailText(err, resp, body) {
+  if (resp && resp.status === 403) {
+    return /not share/i.test(body || '') ? "Doesn't share its figures" : 'Not open to your role there';
+  }
+  if (resp && resp.status === 404) return 'Runs an older Brum without the dashboard';
+  const t = fwFailText(err, resp);
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/** Asks one machine for its figures; a machine still answering the last question is not asked again */
+async function sdAskOne(id) {
+  const r = sd.per[id] || (sd.per[id] = {});
+  if (r.busy) return;
+  r.busy = true;
+  let resp, err, body = '';
+  try {
+    const wait = Math.max(5000, sdRefreshSeconds() * 1000 * 2);
+    r.asked = Date.now();
+    resp = id === 'local' ? await fetch('/api/system/metrics') : await fwAsk(id, '/api/system/metrics', {}, wait);
+  } catch (e) { err = e; }
+  try {
+    if (resp && resp.ok) {
+      r.data = await resp.json();
+      r.error = null;
+      sdRemember(id, r.data);
+    } else {
+      if (resp) body = await resp.text().catch(() => '');
+      r.error = sdFailText(err, resp, body);
+      r.data = null;
+    }
+  } catch (e) {
+    r.error = 'Sent figures Brum could not read';
+    r.data = null;
+  }
+  r.busy = false;
+}
+
 async function sdTick() {
   clearTimeout(sd.timer);
   if (!sdIsOpen()) return sdStop();
@@ -19456,32 +19524,25 @@ async function sdTick() {
     sd.timer = setTimeout(sdTick, 1000);
     return;
   }
-  if (sd.busy) return sdSchedule();
-  sd.busy = true;
-  try {
-    const resp = await fetch('/api/system/metrics');
-    if (!resp.ok) {
-      sd.error = (await resp.text()) || `The figures could not be read (${resp.status}).`;
-      sd.data = null;
-    } else {
-      sd.data = await resp.json();
-      sd.error = null;
-      sdRemember(sd.data);
-    }
-  } catch (e) {
-    sd.error = 'This machine did not answer.';
-  } finally {
-    sd.busy = false;
-  }
-  sdRender();
-  sdRenderBar();
   sdSchedule();
+  const open = sdCurrent();
+  const now = Date.now();
+  // The open tab every time; the others when their dot is getting old. Nobody waits for a slow one.
+  const ask = sdMachines().filter(m => m.id === open || !sd.per[m.id]?.asked || now - sd.per[m.id].asked >= SD_BACKGROUND_MS);
+  await Promise.all(ask.map(m => sdAskOne(m.id).then(() => {
+    sdRenderTabs();
+    if (m.id === sd.node) {
+      sdRender();
+      sdRenderBar();
+    }
+  })));
 }
 
 // The last minutes of a few figures, for the small graphs
-function sdRemember(d) {
+function sdRemember(id, d) {
+  const hist = sd.history[id] || (sd.history[id] = {});
   const push = (key, v) => {
-    const list = sd.history[key] || (sd.history[key] = []);
+    const list = hist[key] || (hist[key] = []);
     list.push(v);
     if (list.length > SD_HISTORY) list.shift();
   };
@@ -19505,16 +19566,40 @@ function sdRefreshNow() {
   sdTick();
 }
 
+/** The tab row, one tab per machine with a dot for how it is doing; hidden without other machines */
+function sdRenderTabs() {
+  const tabs = sysdashBody()?.querySelector('#sysdash-tabs');
+  if (!tabs) return;
+  if (!sdHasFleet()) {
+    tabs.innerHTML = '';
+    tabs.style.display = 'none';
+    return;
+  }
+  tabs.style.display = '';
+  const open = sdCurrent();
+  const dotText = { 'sd-ok': 'All fine', 'sd-warn': 'Something needs a look', 'sd-bad': 'Something needs attention', 'sd-off': 'No figures' };
+  tabs.innerHTML = sdMachines().map(m => {
+    const r = sd.per[m.id] || {};
+    const level = r.data ? (sdMachineLevel(r.data) || 'sd-ok') : (r.error ? 'sd-off' : '');
+    const why = r.error ? r.error : (dotText[level] || 'Asking…');
+    return `<button class="btn btn-sm fw-tab sd-tab ${m.id === open ? 'active' : ''}" data-on-click="sdShowMachine" data-click-args="${actionArgs(m.id)}" title="${escapeHtml(`${m.name}: ${why}`)}"><span class="sd-dot ${level}"></span>${escapeHtml(m.name || m.id)}${m.local ? ' <span class="sd-dim">(this machine)</span>' : ''}</button>`;
+  }).join('');
+  bindActions(tabs);
+}
+
 function sdRenderBar() {
   const bar = sysdashBody()?.querySelector('#sysdash-bar');
   if (!bar) return;
   const secs = sdRefreshSeconds();
   const opts = SD_REFRESH_CHOICES.map(v => `<option value="${v}" ${v === secs ? 'selected' : ''}>${v ? `Every ${v} s` : 'Paused'}</option>`).join('');
-  const when = sd.data?.at ? new Date(sd.data.at).toLocaleTimeString() : '';
-  const name = sd.data?.machine?.hostname || getLocalHostDisplayName();
+  const id = sdCurrent();
+  const m = sdMachines().find(x => x.id === id) || { name: id };
+  const r = sd.per[id] || {};
+  const name = m.name || r.data?.machine?.hostname || getLocalHostDisplayName();
+  const when = r.data?.at ? `Updated ${formatTimeOfDay(r.data.at, true)}` : '';
   bar.innerHTML = `
     <span class="sd-bar-title"><i data-lucide="monitor"></i> ${escapeHtml(name)}</span>
-    <span class="sd-bar-when">${when ? `Updated ${escapeHtml(when)}` : ''}</span>
+    <span class="sd-bar-when">${escapeHtml(when)}</span>
     <span class="sd-bar-spacer"></span>
     <button class="btn btn-icon sd-bar-btn" data-on-click="sdRefreshNow" title="Refresh now"><i data-lucide="refresh-cw"></i></button>
     <select class="settings-select sd-bar-select" title="How often the figures refresh" data-on-change="sdSetRefresh" data-change-args='[{"$": "value"}]'>${opts}</select>`;
@@ -19538,6 +19623,12 @@ function sdBar(pct, warnAt = 75, badAt = 90) {
   return `<div class="sd-meter ${cls}"><div style="width: ${p.toFixed(1)}%"></div></div>`;
 }
 
+/** A temperature in °C or °F, as this person's Region settings say */
+function sdTemp(celsius) {
+  const f = brumRegionResolved().temperature === 'f';
+  return `${formatNumber(f ? celsius * 9 / 5 + 32 : celsius, 0)} °${f ? 'F' : 'C'}`;
+}
+
 function sdRate(bytesPerSec) {
   return bytesPerSec == null ? '–' : `${formatBytes(bytesPerSec)}/s`;
 }
@@ -19556,24 +19647,28 @@ function sdCard(icon, title, inner, extraClass = '') {
 function sdRender() {
   const view = sysdashBody()?.querySelector('#sysdash-view');
   if (!view) return;
-  if (sd.error && !sd.data) {
-    view.innerHTML = `<div class="sd-empty"><i data-lucide="lock"></i><div>${escapeHtml(sd.error)}</div></div>`;
-    if (window.lucide) lucide.createIcons({ root: view });
-    return;
-  }
-  const d = sd.data;
-  if (!d) {
-    view.innerHTML = '<div class="sd-empty"><i data-lucide="loader-2" class="spin"></i><div>Measuring…</div></div>';
-    if (window.lucide) lucide.createIcons({ root: view });
-    return;
-  }
-  view.innerHTML = sdDetailHtml(d);
+  const id = sdCurrent();
+  const r = sd.per[id] || {};
+  if (r.data) view.innerHTML = sdDetailHtml(r.data, sd.history[id] || {});
+  else if (r.error) view.innerHTML = `<div class="sd-empty"><i data-lucide="${/share|role/i.test(r.error) ? 'lock' : 'cloud-off'}"></i><div>${escapeHtml(r.error)}</div></div>`;
+  else view.innerHTML = '<div class="sd-empty"><i data-lucide="loader-2" class="spin"></i><div>Measuring…</div></div>';
   bindActions(view);
   if (window.lucide) lucide.createIcons({ root: view });
 }
 
-function sdDetailHtml(d) {
-  const h = sd.history;
+/** The figure that most needs attention on a machine decides its tab's dot */
+function sdMachineLevel(d) {
+  const mem = d.memory || {};
+  const memPct = mem.total ? (mem.used / mem.total) * 100 : 0;
+  const diskPct = Math.max(0, ...(d.disks || []).map(x => x.total ? ((x.total - x.available) / x.total) * 100 : 0));
+  const hot = (d.sensors || []).some(t => t.temp >= (t.critical || 95) - 5);
+  const warm = (d.sensors || []).some(t => t.temp >= (t.critical || 95) - 20);
+  if ((d.cpu?.usage || 0) >= 90 || memPct >= 90 || diskPct >= 92 || hot) return 'sd-bad';
+  if ((d.cpu?.usage || 0) >= 75 || memPct >= 75 || diskPct >= 80 || warm) return 'sd-warn';
+  return '';
+}
+
+function sdDetailHtml(d, h) {
   const m = d.machine || {};
   const cpu = d.cpu || {};
   const mem = d.memory || {};
@@ -19629,7 +19724,7 @@ function sdDetailHtml(d) {
   const temps = (d.sensors || []).map(t => {
     const crit = t.critical || 95;
     const cls = t.temp >= crit - 5 ? 'sd-bad' : (t.temp >= crit - 20 ? 'sd-warn' : '');
-    return `<div class="sd-temp ${cls}"><span>${escapeHtml(t.label)}</span><strong>${formatNumber(t.temp, 0)} °C</strong></div>`;
+    return `<div class="sd-temp ${cls}"><span>${escapeHtml(t.label)}</span><strong>${sdTemp(t.temp)}</strong></div>`;
   }).join('');
   const fans = (d.fans || []).map(f => `<div class="sd-temp"><span>${escapeHtml(f.label)}</span><strong>${formatNumber(f.rpm, 0)} rpm</strong></div>`).join('');
   const sensorCard = sdCard('thermometer', 'Temperatures & Fans', (temps || fans) ? `<div class="sd-temps">${temps}${fans}</div>` : '<div class="sd-sub">This machine shows no sensors to Brum.</div>');
@@ -23520,7 +23615,7 @@ function renderTwoFactorCard(message, ok) {
       </div>`;
   } else if (st.enabled) {
     const left = st.recovery_codes_left;
-    const when = t => t ? new Date(t * 1000).toLocaleDateString() : '';
+    const when = t => t ? formatDateOnly(t) : '';
     const devices = (twoFactorUi.devices || []).map(d => `<div class="tf-device">
         <div><div>${escapeHtml(d.label)}</div><div class="tf-device-when">Remembered ${escapeHtml(when(d.remembered_at))} · last used ${escapeHtml(when(d.last_used_at))}</div></div>
         <button type="button" class="btn btn-sm btn-outline" data-on-click="forgetRememberedDevice" data-click-args="${actionArgs(String(d.id))}">Forget</button>
@@ -32068,6 +32163,7 @@ function setRegionSetting(key, value) {
 function refreshAfterRegionChange() {
   try { App.panes.forEach((p, i) => { if (!p.dockedTool) renderPaneTable(i, true); }); } catch (_) { /* panes redraw on next load */ }
   if (typeof isBackupVisible === 'function' && isBackupVisible() && typeof backupRefresh === 'function') backupRefresh();
+  if (typeof sdIsOpen === 'function' && sdIsOpen()) { sdRenderBar(); sdRender(); }
 }
 
 function loadRegionSettingsIntoForm() {

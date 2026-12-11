@@ -18826,3 +18826,12 @@ input[type="checkbox"]:checked::after,
   .sd-card.sd-wide { grid-column: auto; }
   .sd-grid { grid-template-columns: 1fr; }
 }
+/* One tab per Fleet machine (#188 step 2) */
+.sd-tabs { flex-wrap: wrap; }
+.sd-tab { display: inline-flex; align-items: center; gap: 6px; }
+.sd-tab .sd-dim { font-size: 11px; }
+.sd-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: color-mix(in srgb, var(--text-dim) 45%, transparent); }
+.sd-dot.sd-ok { background: #22c55e; }
+.sd-dot.sd-warn { background: #eab308; }
+.sd-dot.sd-bad { background: #ef4444; }
+.sd-dot.sd-off { background: color-mix(in srgb, var(--text-dim) 70%, transparent); }
