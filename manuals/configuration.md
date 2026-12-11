@@ -260,6 +260,15 @@ A locked login can only be unlocked (with the password) or signed out; the lock 
 | Work with other Brum machines | `[fleet]` `enabled` | on |
 | Copies between machines at the same time | `[fleet]` `transfer_jobs` | `2` |
 
+### System Dashboard
+
+| Setting | In config.toml | Default |
+| :--- | :--- | :--- |
+| Who may see the System Dashboard | `[dashboard]` `allowed_roles` | `admin` |
+| Share this machine's figures with the Fleet | `[dashboard]` `share_with_fleet` | on |
+
+Roles added here see CPU, memory, disks, temperatures and network. The busiest programs, services and what Brum is doing are for admins only, whatever this says. With sharing off, the System Dashboard on other Fleet machines shows this machine as "Doesn't share its figures"; it still works here. Both take effect straight away.
+
 ### Terminal
 
 | Setting | In config.toml | Default |

@@ -433,6 +433,13 @@ impl TaskManager {
     }
 
     /// Whether this user has a copy, move or similar job running (holds off the screen lock)
+    /// What is running right now (#188): (action, name) of each copy, move, archive…
+    pub fn running_now(&self) -> Vec<(String, String)> {
+        self.tasks.read().map(|map| {
+            map.values().filter(|t| t.status == "running").map(|t| (t.action.clone(), sanitize_credentials(&t.name))).collect()
+        }).unwrap_or_default()
+    }
+
     pub fn has_running_for(&self, username: &str) -> bool {
         self.tasks.read().map(|map| {
             map.values().any(|t| t.status == "running" && t.owner.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(username)))

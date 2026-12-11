@@ -1375,6 +1375,7 @@ pub async fn handle_save_config_file(State(state): State<AppState>, headers: Hea
 pub async fn handle_system_metrics(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let claims = extract_claims_or_local(&state, &headers)?;
     let dash = crate::server::settings_handlers::live_dashboard(&state);
@@ -1389,5 +1390,25 @@ pub async fn handle_system_metrics(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     figures["access"] = serde_json::json!({ "admin": is_admin, "shared": dash.share_with_fleet });
+    // Programs, services and what Brum is doing: admins only, and only when the page asks
+    if is_admin && q.get("more").is_some_and(|v| v == "1") {
+        let ((programs, brum), services) = tokio::task::spawn_blocking(|| (crate::tools::metrics::processes(), crate::tools::metrics::services()))
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let work: Vec<serde_json::Value> = state.tasks.running_now().into_iter()
+            .map(|(action, name)| serde_json::json!({ "action": action, "name": name }))
+            .collect();
+        figures["more"] = serde_json::json!({
+            "programs": programs,
+            "program_count": brum["programs"],
+            "services": services,
+            "brum": {
+                "process": brum["process"],
+                "tasks": work,
+                "backups_running": state.backup.running_count(),
+                "logins_active": state.auth.logins_active_within(std::time::Duration::from_secs(15 * 60)),
+            },
+        });
+    }
     Ok(Json(figures))
 }

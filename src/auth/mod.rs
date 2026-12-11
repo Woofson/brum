@@ -2264,6 +2264,11 @@ impl AuthManager {
         }
     }
 
+    /// How many logins to this machine were used within this time (#188)
+    pub fn logins_active_within(&self, within: std::time::Duration) -> usize {
+        self.sessions.active_within(within)
+    }
+
     /// Whether a login was made by another Fleet machine (not by this one)
     pub fn made_elsewhere(&self, claims: &Claims) -> bool {
         claims.origin.as_deref().is_some_and(|o| o != self.machine_id)

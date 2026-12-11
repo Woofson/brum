@@ -249,7 +249,7 @@ const BRUM_ACTIONS = new Set([
   'resetHiddenDrives', 'resetImageTransform', 'resetKeybindingsToDefaults',
   'resetLayoutGapsToDefault', 'resetMenuConfigToDefaults', 'resetPaneName', 'resetRenamerRules',
   'resetServerPreferences', 'resetSettingsAvatar', 'resetSingleKeybind', 'resetToolsMenuToDefault',
-  'resetWindowTitleSetting', 'resolveConflictChoice', 'loadAccessRules', 'accWhoKindChanged', 'addAccessRule', 'removeAccessRule', 'showFleetNodeRules', 'openFleetPairing', 'closeFleetPairing', 'fleetPairRemove', 'fleetCertTrust', 'fleetCertsLoad', 'openFleetJoin', 'fleetJoinRun', 'loadAdminActivity', 'loadMoreAdminActivity', 'downloadAdminActivity', 'openSysdash', 'closeSysdashWindow', 'minimizeSysdashWindow', 'restoreSysdashWindow', 'toggleSysdashMaximize', 'dockSysdashToActivePane', 'sdSetRefresh', 'sdRefreshNow', 'sdShowMachine', 'openFleetwide', 'closeFleetwideWindow', 'minimizeFleetwideWindow', 'restoreFleetwideWindow', 'toggleFleetwideMaximize', 'dockFleetwideToActivePane', 'fwSetTab', 'fwPickGroup', 'fwToggleMachine', 'fwRunSearch', 'fwStop', 'fwOpenHit', 'fwRunSameFile', 'fwSameTick', 'fwSameCompare', 'fwRunSpace', 'openSendToMachines', 'fwSendUseSelection', 'fwSendStart', 'compareSyncPreview', 'compareSyncBack', 'compareSyncRun', 'compareSaveAsBackup', 'compareNodeChanged', 'restoreBackupWindow',
+  'resetWindowTitleSetting', 'resolveConflictChoice', 'loadAccessRules', 'accWhoKindChanged', 'addAccessRule', 'removeAccessRule', 'showFleetNodeRules', 'openFleetPairing', 'closeFleetPairing', 'fleetPairRemove', 'fleetCertTrust', 'fleetCertsLoad', 'openFleetJoin', 'fleetJoinRun', 'loadAdminActivity', 'loadMoreAdminActivity', 'downloadAdminActivity', 'openSysdash', 'closeSysdashWindow', 'minimizeSysdashWindow', 'restoreSysdashWindow', 'toggleSysdashMaximize', 'dockSysdashToActivePane', 'sdSetRefresh', 'sdRefreshNow', 'sdShowMachine', 'sdSortPrograms', 'sdServicesShow', 'sdServicesShowAll', 'openFleetwide', 'closeFleetwideWindow', 'minimizeFleetwideWindow', 'restoreFleetwideWindow', 'toggleFleetwideMaximize', 'dockFleetwideToActivePane', 'fwSetTab', 'fwPickGroup', 'fwToggleMachine', 'fwRunSearch', 'fwStop', 'fwOpenHit', 'fwRunSameFile', 'fwSameTick', 'fwSameCompare', 'fwRunSpace', 'openSendToMachines', 'fwSendUseSelection', 'fwSendStart', 'compareSyncPreview', 'compareSyncBack', 'compareSyncRun', 'compareSaveAsBackup', 'compareNodeChanged', 'restoreBackupWindow',
   'restoreConverterModal', 'restoreFloatingCadStudio', 'restoreFloatingDiff',
   'restoreFloatingDiskUsage', 'restoreFloatingDuplicateFinder', 'restoreFloatingEditor',
   'restoreFloatingHexEditor', 'restoreFloatingLogViewer', 'restoreFloatingMediaPlayer',
@@ -19330,7 +19330,7 @@ function initDiffDragResize() {
 // the short graphs are kept here in the page, never on the server.
 // One tab per machine; sd.node is the open one. The open tab refreshes at the chosen speed, the
 // others only now and then, to keep their coloured dots current.
-const sd = { node: null, bodyEl: null, timer: null, per: {}, history: {} };
+const sd = { node: null, bodyEl: null, timer: null, per: {}, history: {}, progSort: 'cpu', svcShow: null, svcAll: false };
 const SD_BACKGROUND_MS = 15000;
 const SD_HISTORY = 60;
 const SD_REFRESH_CHOICES = [2, 3, 5, 10, 0];
@@ -19497,7 +19497,9 @@ async function sdAskOne(id) {
   try {
     const wait = Math.max(5000, sdRefreshSeconds() * 1000 * 2);
     r.asked = Date.now();
-    resp = id === 'local' ? await fetch('/api/system/metrics') : await fwAsk(id, '/api/system/metrics', {}, wait);
+    // The open tab also asks for programs, services and Brum's own work (sent to admins only)
+    const path = id === sd.node ? '/api/system/metrics?more=1' : '/api/system/metrics';
+    resp = id === 'local' ? await fetch(path) : await fwAsk(id, path, {}, wait);
   } catch (e) { err = e; }
   try {
     if (resp && resp.ok) {
@@ -19729,7 +19731,76 @@ function sdDetailHtml(d, h) {
   const fans = (d.fans || []).map(f => `<div class="sd-temp"><span>${escapeHtml(f.label)}</span><strong>${formatNumber(f.rpm, 0)} rpm</strong></div>`).join('');
   const sensorCard = sdCard('thermometer', 'Temperatures & Fans', (temps || fans) ? `<div class="sd-temps">${temps}${fans}</div>` : '<div class="sd-sub">This machine shows no sensors to Brum.</div>');
 
-  return `<div class="sd-grid">${cpuCard}${memCard}${sensorCard}${system}${diskCard}${netCard}</div>`;
+  const more = d.more ? `${sdBrumCard(d.more.brum || {})}${sdProgramsCard(d.more)}${sdServicesCard(d.more.services || {})}` : '';
+  return `<div class="sd-grid">${cpuCard}${memCard}${sensorCard}${system}${diskCard}${netCard}${more}</div>`;
+}
+
+// ----- Admins only (#188 step 3): Brum's own work, the busiest programs, services -----
+function sdBrumCard(b) {
+  const p = b.process || {};
+  const tasks = b.tasks || [];
+  const list = tasks.slice(0, 5).map(t => `<div class="sd-sub" title="${escapeHtml(t.name)}">${escapeHtml(t.action)}: ${escapeHtml(t.name)}</div>`).join('');
+  return sdCard('paw-print', 'Brum', `
+    <dl class="sd-facts">
+      <dt>CPU</dt><dd>${p.cpu != null ? `${formatNumber(p.cpu, 1)} %` : '–'}</dd>
+      <dt>Memory</dt><dd>${p.memory ? formatBytes(p.memory) : '–'}</dd>
+      <dt>Running for</dt><dd>${p.running_for != null ? escapeHtml(sdUptime(p.running_for)) : '–'}</dd>
+      <dt>Logins in use</dt><dd title="Logins used in the last 15 minutes">${formatNumber(b.logins_active || 0, 0)}</dd>
+      <dt>Backups running</dt><dd>${formatNumber(b.backups_running || 0, 0)}</dd>
+      <dt>Copies & tasks</dt><dd>${formatNumber(tasks.length, 0)}</dd>
+    </dl>${list}${tasks.length > 5 ? `<div class="sd-sub">and ${tasks.length - 5} more</div>` : ''}`);
+}
+
+function sdSortPrograms(key) {
+  sd.progSort = key === 'memory' ? 'memory' : 'cpu';
+  sdRender();
+}
+
+function sdProgramsCard(more) {
+  const key = sd.progSort;
+  const rows = (more.programs || []).slice().sort((a, b) => (b[key] || 0) - (a[key] || 0)).slice(0, 15);
+  const head = (k, label) => `<button class="sd-th ${key === k ? 'active' : ''}" data-on-click="sdSortPrograms" data-click-args="${actionArgs(k)}" title="Sort by ${label.toLowerCase()}">${label}${key === k ? ' ↓' : ''}</button>`;
+  const body = rows.map(r => `<tr title="${escapeHtml(`${r.exe || r.name} · process ${r.pid} · running for ${sdUptime(r.running_for || 0)}`)}">
+      <td class="sd-pname">${escapeHtml(r.name)}</td>
+      <td class="sd-dim">${escapeHtml(r.user || '')}</td>
+      <td class="sd-num">${formatNumber(r.cpu || 0, 1)} %</td>
+      <td class="sd-num">${formatBytes(r.memory || 0)}</td>
+    </tr>`).join('');
+  return sdCard('list-ordered', `Busiest programs <span class="sd-dim">of ${formatNumber(more.program_count || 0, 0)}</span>`, `
+    <table class="sd-table">
+      <thead><tr><th>Program</th><th>User</th><th class="sd-num">${head('cpu', 'CPU')}</th><th class="sd-num">${head('memory', 'Memory')}</th></tr></thead>
+      <tbody>${body}</tbody>
+    </table>`, 'sd-wide');
+}
+
+function sdServicesShow(which) {
+  sd.svcShow = which;
+  sd.svcAll = false;
+  sdRender();
+}
+
+function sdServicesShowAll() {
+  sd.svcAll = true;
+  sdRender();
+}
+
+function sdServicesCard(svc) {
+  if (!svc.supported) return sdCard('cog', 'Services', '<div class="sd-sub">Brum cannot read the services on this system.</div>');
+  const list = svc.list || [];
+  const failed = list.filter(x => x.state === 'failed' || x.state === 'changing');
+  const running = list.filter(x => x.state === 'running');
+  const show = sd.svcShow || (failed.length ? 'failed' : 'running');
+  const pick = show === 'failed' ? failed : (show === 'running' ? running : list);
+  const LIMIT = 30;
+  const shown = sd.svcAll ? pick : pick.slice(0, LIMIT);
+  const stateText = { running: 'Running', failed: 'Failed', changing: 'Starting or stopping', done: 'Done', stopped: 'Stopped' };
+  const btn = (id, label, n) => `<button class="btn btn-sm fw-tab ${show === id ? 'active' : ''}" data-on-click="sdServicesShow" data-click-args="${actionArgs(id)}">${label} (${formatNumber(n, 0)})</button>`;
+  const rows = shown.map(x => `<div class="sd-svc"><span class="sd-dot ${x.state === 'running' ? 'sd-ok' : (x.state === 'failed' ? 'sd-bad' : (x.state === 'changing' ? 'sd-warn' : 'sd-off'))}"></span><span class="sd-svc-name" title="${escapeHtml(x.description || x.name)}">${escapeHtml(x.name)}</span><span class="sd-dim sd-svc-desc">${escapeHtml(x.description || '')}</span><span class="sd-dim">${stateText[x.state] || escapeHtml(x.state)}</span></div>`).join('')
+    || `<div class="sd-sub">${show === 'failed' ? 'No services need a look.' : 'None.'}</div>`;
+  const moreBtn = !sd.svcAll && pick.length > LIMIT ? `<button class="btn btn-sm sd-more" data-on-click="sdServicesShowAll">Show all ${formatNumber(pick.length, 0)}</button>` : '';
+  return sdCard('cog', 'Services', `
+    <div class="sd-svc-tabs">${btn('failed', 'Need a look', failed.length)}${btn('running', 'Running', running.length)}${btn('all', 'All', list.length)}</div>
+    <div class="sd-list sd-svc-list">${rows}</div>${moreBtn}`, 'sd-wide');
 }
 
 // ---------------- ALL MACHINES (#192): actions over every Fleet machine at once ----------------

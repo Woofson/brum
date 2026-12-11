@@ -191,6 +191,11 @@ impl Tracker {
     }
 
     /// The user did something. Ignored while locked: only unlocking counts then.
+    /// Logins used within this time (#188)
+    pub fn active_within(&self, within: Duration) -> usize {
+        self.last_use.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|t| t.elapsed() <= within).count()
+    }
+
     pub fn touch(&self, sid: &str) {
         if self.is_locked(sid) {
             return;

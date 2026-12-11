@@ -1008,6 +1008,11 @@ impl BackupManager {
 
     // ---------------- Running ----------------
 
+    /// How many backups are running right now (#188)
+    pub fn running_count(&self) -> usize {
+        self.running.lock().map(|m| m.len()).unwrap_or(0)
+    }
+
     pub fn is_running(&self, id: &str) -> bool {
         self.running.lock().map(|m| m.contains_key(id)).unwrap_or(false)
     }

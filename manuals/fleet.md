@@ -96,6 +96,10 @@ The details are in [Copying and Moving Between Machines](configuration.md#5-copy
 * **Free space**: the drives of every machine side by side.
 * **Send**: copy the files selected in a pane to several machines in one go (also from the right-click menu: **Copy To** → **Send to machines…**).
 
+### System Dashboard
+
+**Tools → System Dashboard** shows how each machine is doing, one tab per machine: CPU, memory, disks, network, temperatures, and for admins also the busiest programs, services and what Brum is doing. A coloured dot on each tab says at a glance if a machine needs a look. Each machine decides who may see its figures, and can stop sharing them with the Fleet in **Server Settings → System Dashboard**. See [System Dashboard](chewtoys.md#system-dashboard-tools--system-dashboard).
+
 ### Backups to other machines
 
 **Backup & Sync** can back up to another Fleet machine, with schedules, old versions and restore. See [Backup & Sync](chewtoys.md).
