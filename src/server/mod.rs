@@ -73,6 +73,8 @@ pub struct AppState {
 pub fn create_router(state: AppState) -> Router {
     // A new address or port saved in Server settings is being tried out (#195)
     settings_handlers::start_trial_watch(state.clone());
+    // A machine that joined keeps the Fleet's list from the main Brum (#214)
+    fleet_key_handlers::start_list_refresh(state.clone());
     let cors_state = state.clone();
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(move |origin: &HeaderValue, parts: &axum::http::request::Parts| {
@@ -280,8 +282,10 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/fleet/key/change", post(fleet_key_handlers::handle_key_change))
         .route("/api/fleet/key/main-status", get(fleet_key_handlers::handle_key_main_status))
         .route("/api/fleet/leave", post(fleet_key_handlers::handle_leave))
+        .route("/api/fleet/list/refresh", post(fleet_key_handlers::handle_list_refresh))
         .route("/api/public/fleet/key", post(fleet_key_handlers::handle_key_message))
         .route("/api/fleet/paired/:id", axum::routing::delete(pairing_handlers::handle_remove_paired))
+        .route("/api/fleet/paired/:id/visibility", post(pairing_handlers::handle_machine_visibility))
         .route("/api/fleet/machines", post(pairing_handlers::handle_add_machine))
         .route("/api/fleet/certificates", get(pairing_handlers::handle_fleet_certificates))
         .route("/api/fleet/certificates/trust", post(pairing_handlers::handle_trust_fleet_certificate))

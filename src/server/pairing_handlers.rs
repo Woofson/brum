@@ -65,6 +65,8 @@ pub async fn handle_pairing_join(State(state): State<AppState>, serving: Option<
     let by = redeemed.map_err(|e| (StatusCode::FORBIDDEN, json!({ "error": e }).to_string()))?;
     let existing = pairing::list().into_iter().find(|m| m.urls.iter().any(|u| urls.contains(u)));
     let taken: Vec<String> = crate::server::fleet::all_nodes(&state).into_iter().map(|n| n.id).collect();
+    // Joining again keeps which machines it is hidden from
+    let hidden_from = existing.as_ref().map(|m| m.details.hidden_from.clone()).unwrap_or_default();
     let id = existing.map(|m| m.id).unwrap_or_else(|| pairing::make_id(&name, &taken));
     // The new machine's own certificate came with the code (or its proof): remember it
     if let Some(fp) = req.certificate.as_deref().and_then(crate::tools::fleet_tls::normalize_fingerprint) {
@@ -72,12 +74,12 @@ pub async fn handle_pairing_join(State(state): State<AppState>, serving: Option<
             let _ = crate::tools::fleet_tls::trust(&id, &urls, &fp, "pairing");
         }
     }
-    pairing::add(PairedMachine { id, name: name.clone(), urls: urls.clone(), os: req.os.clone(), role: "joined".into(), paired_at: chrono::Utc::now().timestamp(), paired_by: by.clone(), ..Default::default() })
+    pairing::add(PairedMachine { id: id.clone(), name: name.clone(), urls: urls.clone(), os: req.os.clone(), role: "joined".into(), paired_at: chrono::Utc::now().timestamp(), paired_by: by.clone(), details: pairing::MachineDetails { hidden_from, ..Default::default() }, ..Default::default() })
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": e }).to_string()))?;
     state.auth.forget_removed_unlocked(&name);
     crate::tools::activity::record(&by, "machine joined the Fleet", &name, &urls.join(", "), true);
     tracing::info!("Fleet: {} joined with a pairing code made by {} ({})", name, by, urls.join(", "));
-    Ok(Json(JoinAnswer { secret: state.auth.signing_secret().to_string(), name: own_name(&state), os: std::env::consts::OS.to_string(), version: env!("CARGO_PKG_VERSION").to_string() }))
+    Ok(Json(JoinAnswer { secret: state.auth.signing_secret().to_string(), id, name: own_name(&state), os: std::env::consts::OS.to_string(), version: env!("CARGO_PKG_VERSION").to_string() }))
 }
 
 #[derive(Deserialize)]
@@ -143,6 +145,9 @@ pub async fn handle_remove_paired(State(state): State<AppState>, headers: Header
     let claims = extract_claims_or_local(&state, &headers)?;
     require_admin(&claims)?;
     let machine = pairing::list().into_iter().find(|m| m.id == id);
+    if machine.as_ref().is_some_and(|m| m.role == "fleet") {
+        return Err((StatusCode::BAD_REQUEST, "The main Brum lists this machine; it is removed there.".into()));
+    }
     let name = machine.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| id.clone());
     let removed = pairing::remove(&id).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     // It joined with a code, so it holds the Fleet key: remembered until the key is changed
@@ -230,7 +235,7 @@ fn checked(form: &MachineForm) -> Result<(String, Vec<String>, pairing::MachineD
     if tags.len() > 20 {
         return Err((StatusCode::BAD_REQUEST, "At most 20 groups per machine.".into()));
     }
-    Ok((name, urls, pairing::MachineDetails { start_path, start_paths, read_only: d.read_only, color_accent, tags }))
+    Ok((name, urls, pairing::MachineDetails { start_path, start_paths, read_only: d.read_only, color_accent, tags, fleet_id: None, hidden_from: Vec::new() }))
 }
 
 fn checked_token(t: &Option<String>, keep: Option<String>) -> Result<Option<String>, ApiError> {
@@ -341,4 +346,32 @@ pub async fn handle_trust_fleet_certificate(State(state): State<AppState>, heade
     crate::tools::fleet_tls::trust(&node.id, &node.addresses(), &req.fingerprint, &claims.sub).map_err(bad)?;
     crate::tools::activity::record(&claims.sub, "Fleet certificate trusted", &node.name, &req.fingerprint, true);
     Ok(Json(json!({ "success": true, "message": format!("{} is trusted with this certificate.", node.name) })))
+}
+
+/// On the main Brum: which machines of the Fleet are not shown this one (#214)
+#[derive(Deserialize)]
+pub struct VisibilityForm {
+    pub hidden_from: Vec<String>,
+}
+
+pub async fn handle_machine_visibility(State(state): State<AppState>, headers: HeaderMap, AxumPath(id): AxumPath<String>, Json(form): Json<VisibilityForm>) -> Result<Json<Value>, ApiError> {
+    let claims = extract_claims_or_local(&state, &headers)?;
+    require_admin(&claims)?;
+    if !crate::server::fleet_key_handlers::is_main(&state) {
+        return Err(bad("Only the main Brum decides who sees which machine"));
+    }
+    let all = pairing::list();
+    let Some(mut m) = all.iter().find(|m| m.id == id && m.role == "joined").cloned() else {
+        return Err((StatusCode::NOT_FOUND, "That machine did not join this Fleet.".into()));
+    };
+    let mut hidden: Vec<String> = form.hidden_from.into_iter().filter(|h| h != &id && all.iter().any(|o| &o.id == h && o.role == "joined")).collect();
+    hidden.sort();
+    hidden.dedup();
+    let names: Vec<String> = hidden.iter().filter_map(|h| all.iter().find(|o| &o.id == h).map(|o| o.name.clone())).collect();
+    m.details.hidden_from = hidden;
+    let name = m.name.clone();
+    pairing::add(m).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let what = if names.is_empty() { "shown to every machine".to_string() } else { format!("hidden from {}", names.join(", ")) };
+    crate::tools::activity::record(&claims.sub, "Fleet machine visibility changed", &name, &what, true);
+    Ok(Json(json!({ "success": true })))
 }

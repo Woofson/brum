@@ -98,7 +98,7 @@ const BRUM_ACTIONS = new Set([
   'downloadRecoveryCodes', 'finishRecoveryCodes', 'showTwoFactorConfirm', 'submitTwoFactorConfirm', 'cancelTwoFactorConfirm',
   'forgetRememberedDevice', 'resetUserTwoFactor',
   'fleetManualForm', 'fleetManualCancel', 'fleetManualSave',
-  'fleetShowMachine', 'fleetEditShown', 'fleetEditMachine', 'fleetMachineRemove', 'fleetLeaveFleet', 'fleetAddByAddress', 'toggleFleetMoreMenu',
+  'fleetShowMachine', 'fleetEditShown', 'fleetSeenByChanged', 'fleetEditMachine', 'fleetMachineRemove', 'fleetLeaveFleet', 'fleetAddByAddress', 'toggleFleetMoreMenu',
   'fleetMoreMakeToken', 'fleetMoreExport', 'fleetMoreImport', 'fleetUndoMyChanges',
   'ssMoveFromFile',
   'fleetMoveFromFile',
@@ -6251,12 +6251,12 @@ function isFleetUnreachableResponse(status, text) {
 }
 
 /** Shows "Can't reach <node>" in the pane, with Try again and Back to Local Host */
-function showPaneUnreachable(paneIndex, reason) {
+function showPaneUnreachable(paneIndex, reason, refused = false) {
   const pane = App.panes[paneIndex];
   if (!pane) return;
   const node = getPaneNode(paneIndex);
   const wasUnreachable = !!pane.unreachable;
-  pane.unreachable = { reason: String(reason || '').slice(0, 300) };
+  pane.unreachable = { reason: String(reason || '').slice(0, 300), refused };
   pane.entries = [];
   pane.parentPath = null;
   pane.totalSize = 0;
@@ -6268,6 +6268,8 @@ function showPaneUnreachable(paneIndex, reason) {
   } catch (_) {}
   drawPaneUnreachable(paneIndex);
 
+  // It answered: only the login was refused, so it is not offline
+  if (refused) return;
   if (node && node.id !== 'local') {
     node.status = 'offline';
     node.latency_ms = null;
@@ -6296,10 +6298,10 @@ function drawPaneUnreachable(paneIndex) {
     box.classList.remove('retrying');
     box.innerHTML = `
       <div class="pane-unreachable-card" role="alert">
-        <i data-lucide="wifi-off" class="pane-unreachable-icon"></i>
-        <div class="pane-unreachable-title">Can't reach "${escapeHtml(nodeName)}"</div>
+        <i data-lucide="${pane.unreachable.refused ? 'user-x' : 'wifi-off'}" class="pane-unreachable-icon"></i>
+        <div class="pane-unreachable-title">${pane.unreachable.refused ? `Can't sign in on "${escapeHtml(nodeName)}"` : `Can't reach "${escapeHtml(nodeName)}"`}</div>
         <div class="pane-unreachable-path">${escapeHtml(pane.path || '')}</div>
-        <div class="pane-unreachable-reason" title="${escapeHtml(pane.unreachable.reason || '')}">${escapeHtml(friendlyUnreachableReason(pane.unreachable.reason, node))}</div>
+        <div class="pane-unreachable-reason" title="${escapeHtml(pane.unreachable.reason || '')}">${escapeHtml(pane.unreachable.refused ? fleetRefusalText(nodeName, pane.unreachable.reason, node && node.version) : friendlyUnreachableReason(pane.unreachable.reason, node))}</div>
         <div class="pane-unreachable-actions">
           <button type="button" class="btn btn-accent" data-on-click="retryPaneNode" data-click-args="${actionArgs((paneIndex))}">
             <i data-lucide="rotate-cw"></i><span>Try again</span>
@@ -6312,6 +6314,34 @@ function drawPaneUnreachable(paneIndex) {
     bindActions(box);
     if (window.lucide) lucide.createIcons();
   }
+}
+
+/** Why another machine refused your Fleet login, and what to do, in plain words */
+function fleetRefusalText(nodeName, errText, version) {
+  const t = String(errText || '').toLowerCase();
+  const who = (App.user && App.user.username) || 'you';
+  const name = nodeName || 'That machine';
+  if (t.includes('does not exist on this machine')) {
+    return `${name} has no account named "${who}". On ${name}, open Admin Settings → Users, pick the account you use there and add "${who}" under "Also accept Fleet logins named". Or create an account "${who}" there.`;
+  }
+  if (t.includes('disabled')) {
+    return `The account "${who}" is turned off on ${name}. An admin there can turn it on in Admin Settings → Users.`;
+  }
+  if (t.includes('signature') || t.includes('invalid token') || t.includes('key')) {
+    const old = version && fleetVersionBefore(version, '1.29.0');
+    const first = old ? ` It runs Brum ${version}: update it, then join it again` : ' Join it again';
+    return `${name} does not share this Fleet's key, so it does not accept logins from here.${first}: make a code on the main Brum (Fleet Control → Add machine) and, on ${name}, open Fleet Control → Fleet key → Join again.`;
+  }
+  if (t.includes('expired')) return `Your login has expired for ${name}. Sign in again.`;
+  return `${name} refused your login: ${String(errText || '').slice(0, 200)}`;
+}
+
+/** Whether version a is older than b (x.y.z) */
+function fleetVersionBefore(a, b) {
+  const p = v => String(v || '').replace(/^v/, '').split(/[.+-]/).slice(0, 3).map(n => parseInt(n, 10) || 0);
+  const [x, y] = [p(a), p(b)];
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
 }
 
 /** Short, readable reason; the full technical text stays in the tooltip */
@@ -6513,6 +6543,10 @@ async function loadPaneDirectory(paneIndex, targetPath, pushHistory = true, sele
       const errText = sanitizeCredentials(await resp.text());
       console.warn(`Failed to load ${cleanPath}:`, errText);
       if (!isLocal && await retryMultiSystemFleetPane(paneIndex, cleanPath, pushHistory)) return;
+      if (!isLocal && resp.status === 401 && getPaneNode(paneIndex)?.id && getPaneNode(paneIndex).id !== 'local') {
+        showPaneUnreachable(paneIndex, errText, true);
+        return;
+      }
       if (!isLocal && isFleetUnreachableResponse(resp.status, errText)) {
         showPaneUnreachable(paneIndex, errText);
         return;
@@ -47883,7 +47917,7 @@ function openFleetManagerModal() {
   showModal('fleet-manager-modal');
   pingAllFleetNodes();
   fleetKeyLine();
-  fleetPanelLoad();
+  fleetPanelLoad(true);
 }
 
 /** One line on top of Fleet Control: who shares the key, when it changed, and machines that
@@ -48037,6 +48071,12 @@ async function fleetPairListPaired() {
   const inFile = (App.config?.fleet?.nodes || []).filter(n => !list.some(m => m.id === n.id));
   const rows = list.map(m => {
     const urls = `<br><span class="bk-mono fp-muted">${escapeHtml((m.urls || []).join(', '))}</span>`;
+    if (m.role === 'fleet') {
+      return `<div class="fp-paired-row">
+        <span><b>${escapeHtml(m.name)}</b> <small>in this Fleet, listed by ${escapeHtml(m.paired_by || 'the main Brum')}</small>${urls}</span>
+        <span class="fp-muted" title="The main Brum decides who is in the Fleet">removed on the main Brum</span>
+      </div>`;
+    }
     if (m.role === 'manual') {
       return `<div class="fp-paired-row">
         <span><b>${escapeHtml(m.name)}</b> <small>added by hand${m.has_token ? ' · with a token' : ''}${m.details?.read_only ? ' · read only' : ''}</small>${urls}</span>
@@ -48536,20 +48576,61 @@ function openFleetAddModal() {
  *  server (with their role) and whether this Brum is the main one or joined another */
 const fleetPanel = { mode: null };
 
-async function fleetPanelLoad() {
+async function fleetPanelLoad(refreshList) {
   if (!(isAdminUser() || App.isStandalone)) return;
+  try { fleetPanel.mode = (await fleetKeyLoad()).mode || null; } catch (_) { fleetPanel.mode = null; }
+  // A machine that joined asks the main Brum for the other machines of the Fleet (#214)
+  if (refreshList && fleetPanel.mode === 'member') {
+    try {
+      const r = await (await fetch('/api/fleet/list/refresh', { method: 'POST' })).json();
+      fleetPanel.listError = r.ok ? '' : (r.error || '');
+      const cfg = await fetch('/api/config');
+      if (cfg.ok && App.config) {
+        App.config.fleet = (await cfg.json()).fleet;
+        syncConfigFleetNodes();
+        pingAllFleetNodes();
+      }
+    } catch (_) { /* the list from before stays */ }
+  }
   try {
     const resp = await fetch('/api/fleet/paired');
     if (resp.ok) fleetPair.machines = await resp.json();
   } catch (_) { /* cards show what the browser knows */ }
-  try { fleetPanel.mode = (await fleetKeyLoad()).mode || null; } catch (_) { fleetPanel.mode = null; }
   renderFleetManagerList();
+  renderFleetSwitcherDropdown();
+  fleetCheckAccessAll();
+}
+
+/** Whether your login works on a machine: answering is not enough (#214) */
+async function fleetCheckAccess(node) {
+  if (!node || !node.is_static) return null;
+  let res;
+  try {
+    const resp = await fetch(`/api/fleet/proxy/${encodeURIComponent(node.id)}/api/auth/me`, { cache: 'no-store' });
+    if (resp.ok) res = { ok: true };
+    else if (resp.status === 401 || resp.status === 403) {
+      const text = await resp.text();
+      let err = text;
+      try { err = JSON.parse(text).error || text; } catch (_) {}
+      res = { ok: false, text: fleetRefusalText(node.name, err, node.version) };
+    } else res = null; // offline or unreachable: the online dot says so
+  } catch (_) { res = null; }
+  fleetPanel.access = fleetPanel.access || {};
+  fleetPanel.access[node.id] = res;
+  return res;
+}
+
+async function fleetCheckAccessAll() {
+  const nodes = getAllFleetNodes().filter(n => n.is_static);
+  await Promise.all(nodes.map(n => fleetCheckAccess(n)));
+  renderFleetManagerList();
+  if (fleetPanel.shown && fleetPanel.shown !== 'local') fleetShowMachine(fleetPanel.shown);
 }
 
 /** Where a machine in the list comes from, which decides what Remove does */
 function fleetMachineKind(n) {
   const kept = (fleetPair.machines || []).find(m => m.id === n.id);
-  if (kept) return kept.role; // 'joined', 'main' or 'manual'
+  if (kept) return kept.role; // 'joined', 'main', 'manual' or 'fleet' (listed by the main Brum)
   if (n.is_static) return 'file'; // listed by the server, written in config.toml
   return 'browser'; // added in this browser only
 }
@@ -48610,10 +48691,13 @@ function renderFleetManagerList() {
     const where = {
       joined: '',
       main: '<span class="fleet-tag-pill fleet-pill-main" title="This Brum joined its Fleet; the Fleet key is managed there">Main Brum</span>',
+      fleet: '<span class="fleet-tag-pill" style="opacity: 0.75;" title="Another machine of this Fleet, listed by the main Brum">In this Fleet</span>',
       manual: '<span class="fleet-tag-pill" style="opacity: 0.75;" title="Added by address, for everyone on this Brum">By address</span>',
       file: '<span class="fleet-tag-pill" style="opacity: 0.75;" title="Written in config.toml; change or remove it there">config.toml</span>',
       browser: '<span class="fleet-tag-pill" style="opacity: 0.75;" title="Added in this browser only">This browser</span>',
     }[kind] || '';
+    const acc = (fleetPanel.access || {})[n.id];
+    const refusedPill = acc && !acc.ok ? `<span class="fleet-tag-pill fleet-pill-refused" title="${escapeHtml(acc.text)}">Can't sign in</span>` : '';
     const changed = n.user_override ? '<span class="fleet-tag-pill" style="font-size: 8.5px; background: rgba(245, 158, 11, 0.15); color: #f59e0b;" title="You changed how this browser shows it; Edit → Undo my changes">Changed here</span>' : '';
 
     // Remove, or Leave on a machine that joined this one's main Brum
@@ -48636,7 +48720,7 @@ function renderFleetManagerList() {
             <span>${escapeHtml(n.name)}</span>
             ${fleetOsBadge(n)}
             ${getFleetNodeVersionBadge(n.version)}
-            ${where}${changed}
+            ${where}${changed}${refusedPill}
           </div>
           <div style="display: flex; align-items: center; gap: 4px;">
             <span class="fleet-ping-dot ${dotClass}" title="${escapeHtml(n.status || 'not checked yet')}"></span>
@@ -48686,6 +48770,7 @@ function fleetShowMachine(id) {
   const from = {
     joined: 'Joined this Fleet with a pairing code',
     main: 'The main Brum: this machine joined its Fleet',
+    fleet: 'In this Fleet: listed by the main Brum, which also removes it',
     manual: 'Added by address, for everyone on this Brum',
     file: 'Written in config.toml',
     browser: 'Added in this browser only',
@@ -48702,6 +48787,10 @@ function fleetShowMachine(id) {
     ['Groups', (node.tags || []).length ? escapeHtml(node.tags.join(', ')) : '<span class="fleet-info-dim">none</span>'],
     ['Start folder', starts.length ? escapeHtml(starts.join(', ')) : '<span class="fleet-info-dim">the home folder</span>'],
   ];
+  const acc = (fleetPanel.access || {})[node.id];
+  if (acc) lines.unshift(['Your login', acc.ok ? '<span class="fleet-info-ok">Works</span>' : `<span class="fleet-info-bad">${escapeHtml(acc.text)}</span>`]);
+  const seen = fleetSeenByText(node);
+  if (seen) lines.push(['Seen by', escapeHtml(seen)]);
   if (node.user_override) lines.push(['Changed here', 'You changed how this browser shows it (Edit → Undo my changes)']);
   fleetFillInfo(node.name, '', lines, true);
   renderFleetManagerList();
@@ -48722,6 +48811,75 @@ function fleetFillInfo(title, badge, lines, isRemote) {
   if (test) test.style.display = isRemote ? '' : 'none';
   const infoBtns = document.getElementById('fleet-info-buttons');
   if (infoBtns) infoBtns.style.display = isRemote ? 'flex' : 'none';
+}
+
+/** On the main Brum, a machine that joined: the others it may be shown to (#214) */
+function fleetSeenByMachines(node) {
+  if (!node || fleetPanel.mode !== 'main' || !(isAdminUser() || App.isStandalone)) return null;
+  const kept = (fleetPair.machines || []).find(m => m.id === node.id);
+  if (!kept || kept.role !== 'joined') return null;
+  return { kept, others: (fleetPair.machines || []).filter(m => m.role === 'joined' && m.id !== node.id) };
+}
+
+function fleetSeenByText(node) {
+  const s = fleetSeenByMachines(node);
+  if (!s) return '';
+  if (!s.others.length) return 'No other machines have joined yet';
+  const hidden = s.kept.details?.hidden_from || [];
+  const seeing = s.others.filter(o => !hidden.includes(o.id));
+  if (seeing.length === s.others.length) return 'All machines';
+  if (!seeing.length) return 'No other machine';
+  return seeing.map(o => o.name).join(', ');
+}
+
+function fleetSeenByFill(node) {
+  const field = document.getElementById('fleet-seen-by-field');
+  const list = document.getElementById('fleet-seen-by-list');
+  const s = fleetSeenByMachines(node);
+  if (field) field.style.display = s ? '' : 'none';
+  if (!s || !list) return;
+  const hidden = s.kept.details?.hidden_from || [];
+  list.innerHTML = s.others.length
+    ? s.others.map(o => `<label class="fleet-seen-by-row"><input type="checkbox" class="fleet-seen-by-box" value="${escapeHtml(o.id)}"${hidden.includes(o.id) ? '' : ' checked'} data-on-change="fleetSeenByChanged"> ${escapeHtml(o.name)}</label>`).join('')
+    : '<div class="fleet-info-dim">No other machines have joined yet. New machines see it unless you untick them here.</div>';
+  bindActions(list);
+  const det = document.getElementById('fleet-seen-by');
+  if (det) det.open = false;
+  fleetSeenByChanged();
+}
+
+/** The dropdown's line: who sees it, as ticked */
+function fleetSeenByChanged() {
+  const boxes = [...document.querySelectorAll('#fleet-seen-by-list .fleet-seen-by-box')];
+  const ticked = boxes.filter(b => b.checked);
+  const sum = document.getElementById('fleet-seen-by-summary');
+  if (!sum) return;
+  sum.textContent = !boxes.length ? 'All machines'
+    : ticked.length === boxes.length ? `All machines (${boxes.length})`
+    : !ticked.length ? 'No other machine'
+    : `${ticked.length} of ${boxes.length}: ${ticked.map(b => b.parentElement.textContent.trim()).join(', ')}`;
+}
+
+/** Saved with the form's Save: only on the main Brum, only when it changed */
+async function fleetSeenBySave(id) {
+  const field = document.getElementById('fleet-seen-by-field');
+  if (!field || field.style.display === 'none') return;
+  const kept = (fleetPair.machines || []).find(m => m.id === id);
+  if (!kept) return;
+  const boxes = [...document.querySelectorAll('#fleet-seen-by-list .fleet-seen-by-box')];
+  const hidden = boxes.filter(b => !b.checked).map(b => b.value).sort();
+  const before = [...(kept.details?.hidden_from || [])].sort();
+  if (JSON.stringify(hidden) === JSON.stringify(before)) return;
+  try {
+    const resp = await fetch(`/api/fleet/paired/${encodeURIComponent(id)}/visibility`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hidden_from: hidden }),
+    });
+    if (!resp.ok) throw new Error(await resp.text());
+    showToast(hidden.length ? `${kept.name} is hidden from ${hidden.length} machine(s) at their next check` : `${kept.name} is shown to every machine`, 'success');
+  } catch (e) {
+    showToast(`Could not save who sees ${kept.name}: ${e.message || e}`, 'error');
+  }
+  fleetPanelLoad();
 }
 
 /** Edit, from the info view */
@@ -48913,6 +49071,7 @@ function selectFleetNodeInManager(id) {
   if (saveLabel) saveLabel.textContent = 'Save';
   const det = document.getElementById('fleet-conn-details');
   if (det) det.open = !listed;
+  fleetSeenByFill(node);
   fleetShowEditor(true);
 
   selectFleetColor(node.color_accent || 'amber');
@@ -49152,6 +49311,19 @@ async function testFleetNodeConnection() {
         `;
       }
       showToast(`The machine answers (${latency} ms)`, 'success');
+      // Answering is not all: does your login work there?
+      const checkedNode = getFleetNodeById(document.getElementById('fleet-input-id')?.value || '');
+      if (checkedNode && checkedNode.is_static && results) {
+        const acc = await fleetCheckAccess(checkedNode);
+        if (acc) {
+          const line = document.createElement('div');
+          line.className = acc.ok ? 'fleet-info-ok' : 'fleet-info-bad';
+          line.style.cssText = 'margin-top: 4px; font-size: 11.5px;';
+          line.textContent = acc.ok ? 'Your login works there.' : acc.text;
+          results.appendChild(line);
+          renderFleetManagerList();
+        }
+      }
     } else if (resp.status === 401 || resp.status === 403) {
       if (results) {
         results.innerHTML = `
@@ -49237,6 +49409,21 @@ function saveFleetNodeProfile() {
     // Update existing
     const existingIndex = nodes.findIndex(n => n.id === idInput);
     if (existingIndex >= 0) {
+      const cur = nodes[existingIndex];
+      const same = (cur.name || '') === name
+        && JSON.stringify(fleetNodeAddresses(cur)) === JSON.stringify(addresses)
+        && (cur.auth_token || '') === token
+        && (cur.start_path || '') === startPath
+        && JSON.stringify(cleanFleetStartPaths(cur.start_paths)) === JSON.stringify(startPaths)
+        && (cur.proxy_mode || 'auto') === proxyMode
+        && (cur.color_accent || 'amber') === color
+        && JSON.stringify(cur.tags || []) === JSON.stringify(tags);
+      if (same) {
+        // Nothing this browser keeps changed: only who sees it, if that changed
+        fleetSeenBySave(idInput);
+        resetFleetNodeForm();
+        return;
+      }
       const isStatic = nodes[existingIndex].is_static || (App.config?.fleet?.nodes || []).some(sn => sn.id === idInput);
       nodes[existingIndex] = {
         ...nodes[existingIndex],
@@ -49254,6 +49441,7 @@ function saveFleetNodeProfile() {
         updated_at: Date.now()
       };
       saveFleetNodes(nodes);
+      fleetSeenBySave(idInput);
       showToast(isStatic ? `${name}: your changes are saved in this browser` : `${name} saved`, 'success');
       pingFleetNode(idInput);
     }

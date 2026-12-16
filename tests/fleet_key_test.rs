@@ -342,3 +342,79 @@ async fn a_machine_that_leaves_the_fleet_gets_a_key_of_its_own() {
     let _a_brum = start(&a_dir, a_port).await;
     assert!(works(a_port, &admin).await, "after joining again the Fleet's login works on alpha");
 }
+
+#[tokio::test]
+async fn machines_that_joined_see_each_other() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (main_dir, a_dir, b_dir) = (tmp.path().join("main"), tmp.path().join("a"), tmp.path().join("b"));
+    let (main_port, a_port, b_port) = (free_port(), free_port(), free_port());
+    for (d, p) in [(&main_dir, main_port), (&a_dir, a_port), (&b_dir, b_port)] {
+        write_config(d, p);
+    }
+    let c = reqwest::Client::new();
+    let main = format!("http://127.0.0.1:{main_port}");
+    let alpha = format!("http://127.0.0.1:{a_port}");
+
+    let mut main_brum = start(&main_dir, main_port).await;
+    let admin = login(main_port).await;
+    join(&a_dir, &main, &code(&main, &admin).await, "alpha");
+    join(&b_dir, &main, &code(&main, &admin).await, "bravo");
+    drop(main_brum);
+    point_at_loopback(&main_dir, &[("alpha", a_port), ("bravo", b_port)]);
+    main_brum = start(&main_dir, main_port).await;
+    let mut a_brum = start(&a_dir, a_port).await;
+    let _b_brum = start(&b_dir, b_port).await;
+
+    // alpha asks the main Brum and lists bravo, but not itself
+    let r: Value = c.post(format!("{alpha}/api/fleet/list/refresh")).bearer_auth(&admin).send().await.unwrap().json().await.unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["machines"], 1, "{r}");
+    let paired: Value = c.get(format!("{alpha}/api/fleet/paired")).bearer_auth(&admin).send().await.unwrap().json().await.unwrap();
+    let fleet: Vec<&Value> = paired.as_array().unwrap().iter().filter(|m| m["role"] == "fleet").collect();
+    assert_eq!(fleet.len(), 1, "{paired}");
+    assert_eq!(fleet[0]["name"], "bravo");
+    let bravo_id = fleet[0]["id"].as_str().unwrap().to_string();
+    // alpha opens bravo straight away, with the Fleet's login
+    let resp = c.get(format!("{alpha}/api/fleet/proxy/{bravo_id}/api/storage/roots")).bearer_auth(&admin).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200, "alpha reaches bravo through its own list");
+    // It cannot be removed on alpha: the main Brum decides
+    let resp = c.delete(format!("{alpha}/api/fleet/paired/{bravo_id}")).bearer_auth(&admin).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+
+    // Nobody else can ask for the list, and the main Brum itself does not ask anyone
+    let r: Value = c.post(format!("{main}/api/fleet/list/refresh")).bearer_auth(&admin).send().await.unwrap().json().await.unwrap();
+    assert_eq!(r["machines"], 0, "{r}");
+    let forged = json!({ "kind": "list", "ts": chrono::Utc::now().timestamp(), "nonce": "00", "payload": "{}", "mac": "00" });
+    let resp = c.post(format!("{main}/api/public/fleet/key")).json(&forged).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 401, "a list request without the Fleet key is refused");
+
+    // The main Brum hides bravo from alpha: alpha drops it; shown again, it comes back
+    let main_list: Value = c.get(format!("{main}/api/fleet/paired")).bearer_auth(&admin).send().await.unwrap().json().await.unwrap();
+    let id_of = |n: &str| main_list.as_array().unwrap().iter().find(|m| m["name"] == n).unwrap()["id"].as_str().unwrap().to_string();
+    let (alpha_on_main, bravo_main_id) = (id_of("alpha"), id_of("bravo"));
+    let resp = c.post(format!("{main}/api/fleet/paired/{bravo_main_id}/visibility")).bearer_auth(&admin).json(&json!({ "hidden_from": [alpha_on_main] })).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let r: Value = c.post(format!("{alpha}/api/fleet/list/refresh")).bearer_auth(&admin).send().await.unwrap().json().await.unwrap();
+    assert_eq!(r["machines"], 0, "bravo is hidden from alpha: {r}");
+    let resp = c.post(format!("{alpha}/api/fleet/paired/x/visibility")).bearer_auth(&admin).json(&json!({ "hidden_from": [] })).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 400, "only the main Brum decides who sees which machine");
+    let resp = c.post(format!("{main}/api/fleet/paired/{bravo_main_id}/visibility")).bearer_auth(&admin).json(&json!({ "hidden_from": [] })).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let r: Value = c.post(format!("{alpha}/api/fleet/list/refresh")).bearer_auth(&admin).send().await.unwrap().json().await.unwrap();
+    assert_eq!(r["machines"], 1, "shown again: {r}");
+
+    // The list survives a restart; when the main Brum removes bravo, alpha forgets it
+    drop(a_brum);
+    a_brum = start(&a_dir, a_port).await;
+    let paired: Value = c.get(format!("{alpha}/api/fleet/paired")).bearer_auth(&admin).send().await.unwrap().json().await.unwrap();
+    assert!(paired.as_array().unwrap().iter().any(|m| m["role"] == "fleet"), "{paired}");
+    let main_list: Value = c.get(format!("{main}/api/fleet/paired")).bearer_auth(&admin).send().await.unwrap().json().await.unwrap();
+    let bravo_on_main = main_list.as_array().unwrap().iter().find(|m| m["name"] == "bravo").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(c.delete(format!("{main}/api/fleet/paired/{bravo_on_main}")).bearer_auth(&admin).send().await.unwrap().status().as_u16(), 200);
+    let r: Value = c.post(format!("{alpha}/api/fleet/list/refresh")).bearer_auth(&admin).send().await.unwrap().json().await.unwrap();
+    assert_eq!(r["machines"], 0, "{r}");
+    let paired: Value = c.get(format!("{alpha}/api/fleet/paired")).bearer_auth(&admin).send().await.unwrap().json().await.unwrap();
+    assert!(!paired.as_array().unwrap().iter().any(|m| m["role"] == "fleet"), "bravo is gone from alpha: {paired}");
+    drop(a_brum);
+    drop(main_brum);
+}

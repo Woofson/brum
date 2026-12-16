@@ -5330,6 +5330,15 @@
               <div class="settings-field-hint">A folder per system is used when the machine runs that system (for a computer that starts Linux or Windows).</div>
             </div>
 
+            <div class="settings-field" id="fleet-seen-by-field" style="display: none;">
+              <label class="settings-field-label">Who sees this machine</label>
+              <details class="fleet-seen-by" id="fleet-seen-by">
+                <summary id="fleet-seen-by-summary">All machines</summary>
+                <div class="fleet-seen-by-list" id="fleet-seen-by-list"></div>
+              </details>
+              <div class="settings-field-hint">The machines ticked list it in their Fleet Control. Hiding it is tidiness, not a lock: it still accepts the Fleet's logins from anyone who knows its address. To keep people out, use its accounts and folder rules.</div>
+            </div>
+
             <details class="fleet-conn-details" id="fleet-conn-details">
               <summary>Connection (advanced)</summary>
               <div class="settings-field">

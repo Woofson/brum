@@ -19041,3 +19041,38 @@ input[type="checkbox"]:checked::after,
 .fleet-info-dim {
   color: var(--text-dim);
 }
+.fleet-seen-by {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 5px 10px;
+  background: var(--bg-input, transparent);
+}
+.fleet-seen-by summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-main);
+}
+.fleet-seen-by-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0 2px;
+}
+.fleet-seen-by-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.fleet-pill-refused {
+  font-size: 8.5px;
+  background: rgba(245, 158, 11, 0.15);
+  color: #f59e0b;
+}
+.fleet-info-ok {
+  color: #10b981;
+}
+.fleet-info-bad {
+  color: #f59e0b;
+}

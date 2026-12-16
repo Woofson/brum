@@ -50,6 +50,10 @@ Pick one of these on the NAS:
 
 The main Brum shows straight away that the NAS joined. Both machines now list each other as Fleet machines, marked `paired`.
 
+Machines that joined also see **each other**: each one asks the main Brum for the Fleet's list shortly after it starts, every five minutes, and whenever Fleet Control is opened. The others show there marked **In this Fleet**. Only the main Brum adds and removes machines: when it removes one, the others drop it at their next check. The list is signed with the Fleet key, so a machine whose key is out of date gets none, and nobody on the network can slip in a machine of their own. Machines added by address on the main Brum are not passed on. Needs Brum 1.29 or newer on the main Brum and the machines.
+
+**Who sees a machine**: on the main Brum, **Edit** on a machine that joined has **Who sees this machine**, a list of the other machines with a tick each (all ticked to start with, and machines that join later see it too). Untick a machine and press **Save**: it drops this one at its next check. Hiding is tidiness, not a lock: the hidden machine still accepts the Fleet's logins from anyone who knows its address. To keep people out of a machine, use its accounts and folder rules, or leave it out of the Fleet. Changes are written to the Activity Log.
+
 From now on, whoever is admin on the main Brum is also admin on the NAS. The joining screen and `brum join` both say so.
 
 ### 4. Repeat for the media PC
@@ -66,6 +70,7 @@ Make a new code on the main Brum and join from the media PC the same way.
 **Fleet Control → Manage Fleet** lists this machine and every machine in the Fleet, each on a card with its system, Brum version and whether it is online. Click a card to see the machine's details on the right: its addresses, where it comes from, groups, start folder and the **Connection check** (whether it answers, its version and build; **Check now** asks again). To open a machine, use the paw button in a pane (**Places & Fleet**). Each card has:
 
 * **Edit**: name, colour, groups and start folder. These only change how **your browser** shows and opens the machine; other people and the machine itself are not affected. **Undo my changes**, in the same form, brings back the machine as this Brum lists it. Machines added by address are changed for everyone (admins).
+* Machines marked **In this Fleet** (on a machine that joined) come from the main Brum's list; they have no Remove there.
 * **Remove** (admins, on the main Brum): see [Removing a machine and locking it out](#removing-a-machine-and-locking-it-out).
 * **Leave this Fleet** (admins, on a machine that joined): on the main Brum's card instead of Remove. See [Leaving a Fleet](#leaving-a-fleet).
 

@@ -316,7 +316,7 @@ pub async fn handle_leave(
         }
     }
     fleet_key::clear_next(db);
-    for m in pairing::list().into_iter().filter(|m| m.role == "main") {
+    for m in pairing::list().into_iter().filter(|m| m.role == "main" || m.role == "fleet") {
         let _ = pairing::remove(&m.id);
         crate::tools::fleet_tls::forget_machine(&m.id);
     }
@@ -374,7 +374,7 @@ pub async fn handle_key_message(State(state): State<AppState>, Json(env): Json<E
             tracing::warn!("Fleet: {} changed the Fleet key; this machine switched to it", main);
             Json(json!({ "ok": true })).into_response()
         }
-        "check" | "offer" | "ask" => {
+        "check" | "offer" | "ask" | "list" => {
             let payload = match fleet_key::open(&env, &state.auth.signing_secret()) {
                 Ok(p) => p,
                 Err(e) if e == "key_mismatch" => return refuse(StatusCode::UNAUTHORIZED, "key_mismatch"),
@@ -382,6 +382,19 @@ pub async fn handle_key_message(State(state): State<AppState>, Json(env): Json<E
             };
             match env.kind.as_str() {
                 "ask" => Json(json!({ "ok": true })).into_response(),
+                // A machine that joined asks for the Fleet's list; the answer is signed too, so
+                // nobody on the way can slip in a machine of their own (#214)
+                "list" => {
+                    if mode(&state) != Mode::Main {
+                        return refuse(StatusCode::CONFLICT, "This machine does not manage a Fleet");
+                    }
+                    // `open` above checked the signature, the time and that it is new
+                    let asker = payload.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let asker_urls: Vec<String> = payload.get("urls").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+                    let machines = fleet_list_for(&asker, &asker_urls);
+                    let answer = fleet_key::seal(&state.auth.signing_secret(), "list-answer", &json!({ "machines": machines, "for": env.nonce }));
+                    Json(answer).into_response()
+                }
                 "check" => Json(json!({
                     "name": crate::server::system_handlers::machine_label(&state),
                     "version": env!("CARGO_PKG_VERSION"),
@@ -410,5 +423,167 @@ pub async fn handle_key_message(State(state): State<AppState>, Json(env): Json<E
             }
         }
         _ => refuse(StatusCode::BAD_REQUEST, "unknown message"),
+    }
+}
+
+// ---------- The Fleet's list, shared with every machine that joined (#214) ----------
+
+/// Another machine of the Fleet, as the main Brum hands it on
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
+pub struct ListedMachine {
+    pub id: String,
+    pub name: String,
+    pub urls: Vec<String>,
+    #[serde(default)]
+    pub os: String,
+    /// Its https certificate, when the main Brum trusts one for it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<String>,
+}
+
+/// On the main Brum: every machine that joined, except the one asking and the ones hidden from it
+fn fleet_list_for(asker: &str, asker_urls: &[String]) -> Vec<ListedMachine> {
+    let pins = crate::tools::fleet_tls::pins();
+    let joined = joined_machines();
+    // Which machine is asking: by the id it was given, or (older machines) by its addresses
+    let who = joined.iter().find(|m| !asker.is_empty() && m.id == asker).or_else(|| joined.iter().find(|m| m.urls.iter().any(|u| asker_urls.contains(u)))).map(|m| m.id.clone()).unwrap_or_default();
+    joined
+        .into_iter()
+        .filter(|m| m.id != who && m.id != asker && !m.urls.iter().any(|u| asker_urls.contains(u)))
+        // A machine that cannot be told apart sees only the machines hidden from nobody
+        .filter(|m| if who.is_empty() { m.details.hidden_from.is_empty() } else { !m.details.hidden_from.contains(&who) })
+        .map(|m| ListedMachine {
+            certificate: pins.iter().find(|p| p.machine == m.id).map(|p| p.fingerprint.clone()),
+            id: m.id,
+            name: m.name,
+            urls: m.urls,
+            os: m.os,
+        })
+        .collect()
+}
+
+/// On a machine that joined: asks the main Brum for the Fleet's list and keeps it as machines
+/// of role "fleet". Returns how many there are. A machine that is not in a Fleet (any more)
+/// forgets them.
+pub async fn refresh_fleet_list(state: &AppState) -> Result<usize, String> {
+    let listed: Vec<PairedMachine> = pairing::list().into_iter().filter(|m| m.role == "fleet").collect();
+    let main = match (mode(state), main_machine()) {
+        (Mode::Member, Some(m)) => m,
+        _ => {
+            for m in &listed {
+                forget_listed(m);
+            }
+            return Ok(0);
+        }
+    };
+    // This machine's addresses as it gave them when joining (http or https), so the main
+    // Brum leaves it out of the list even when it does not know the id yet
+    let port = state.config.server.port;
+    let own_urls: Vec<String> = main.urls.first().map(|u| [pairing::own_addresses(port, u, false), pairing::own_addresses(port, u, true)].concat()).unwrap_or_default();
+    let ask = fleet_key::seal(&state.auth.signing_secret(), "list", &json!({ "id": main.details.fleet_id.clone().unwrap_or_default(), "urls": own_urls }));
+    let answer = match send(&main.urls, &ask).await {
+        Sent::Answer(v) => v,
+        Sent::KeyMismatch => return Err("This machine's Fleet key is out of date".into()),
+        Sent::OldVersion => return Err("The main Brum runs an older Brum".into()),
+        Sent::Failed(e) | Sent::Offline(e) => return Err(e),
+    };
+    let env: Envelope = serde_json::from_value(answer).map_err(|_| "The main Brum sent an older answer".to_string())?;
+    if env.kind != "list-answer" {
+        return Err("The main Brum sent an older answer".into());
+    }
+    let payload = fleet_key::open(&env, &state.auth.signing_secret()).map_err(|_| "The list was not signed with the Fleet key".to_string())?;
+    // The answer belongs to this question, not an old one played back
+    if payload.get("for").and_then(|v| v.as_str()) != Some(ask.nonce.as_str()) {
+        return Err("The list does not answer this question".into());
+    }
+    let machines: Vec<ListedMachine> = payload.get("machines").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+    Ok(keep_fleet_list(state, &main, machines))
+}
+
+/// Puts the main Brum's list in place: new machines added, changed ones updated, gone ones
+/// removed. Machines this Brum lists itself (added by address, config.toml) are left alone.
+fn keep_fleet_list(state: &AppState, main: &PairedMachine, machines: Vec<ListedMachine>) -> usize {
+    let mine: Vec<PairedMachine> = pairing::list();
+    let file = &state.config.fleet.nodes;
+    let mut kept = Vec::new();
+    for lm in machines.into_iter().take(200) {
+        if lm.id.trim().is_empty() || lm.urls.is_empty() || lm.id == main.id {
+            continue;
+        }
+        // The same machine already listed here some other way wins
+        let clash = mine.iter().filter(|m| m.role != "fleet").any(|m| m.id == lm.id || m.urls.iter().any(|u| lm.urls.contains(u)))
+            || file.iter().any(|n| n.id == lm.id || n.addresses().iter().any(|a| lm.urls.contains(a)));
+        if clash {
+            continue;
+        }
+        let old = mine.iter().find(|m| m.role == "fleet" && m.id == lm.id);
+        let same = old.is_some_and(|o| o.name == lm.name && o.urls == lm.urls && o.os == lm.os);
+        if !same {
+            let m = PairedMachine {
+                id: lm.id.clone(),
+                name: lm.name.chars().take(80).collect(),
+                urls: lm.urls.iter().take(8).cloned().collect(),
+                os: lm.os.clone(),
+                role: "fleet".into(),
+                paired_at: old.map(|o| o.paired_at).unwrap_or_else(|| chrono::Utc::now().timestamp()),
+                paired_by: main.name.clone(),
+                ..Default::default()
+            };
+            if pairing::add(m).is_err() {
+                continue;
+            }
+            crate::server::fleet::forget_live_address(&lm.id);
+            if old.is_none() {
+                tracing::info!("Fleet: {} listed {} ({})", main.name, lm.name, lm.urls.join(", "));
+            }
+        }
+        // Its https certificate, as the main Brum trusts it
+        if let Some(fp) = &lm.certificate {
+            let pinned = crate::tools::fleet_tls::pins().iter().any(|p| p.machine == lm.id && &p.fingerprint == fp);
+            if !pinned && lm.urls.iter().any(|u| u.starts_with("https://")) {
+                let _ = crate::tools::fleet_tls::trust(&lm.id, &lm.urls, fp, &format!("listed by {}", main.name));
+            }
+        }
+        kept.push(lm.id);
+    }
+    for m in mine.iter().filter(|m| m.role == "fleet" && !kept.contains(&m.id)) {
+        tracing::info!("Fleet: {} no longer lists {}", main.name, m.name);
+        forget_listed(m);
+    }
+    kept.len()
+}
+
+fn forget_listed(m: &PairedMachine) {
+    let _ = pairing::remove(&m.id);
+    crate::tools::fleet_tls::forget_machine(&m.id);
+    crate::server::fleet::forget_live_address(&m.id);
+}
+
+/// Keeps the Fleet's list up to date on a machine that joined: shortly after start, then
+/// every five minutes
+pub fn start_list_refresh(state: AppState) {
+    let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+    rt.spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        loop {
+            if mode(&state) == Mode::Member {
+                if let Err(e) = refresh_fleet_list(&state).await {
+                    tracing::debug!("Fleet list not refreshed: {e}");
+                }
+            } else if pairing::list().iter().any(|m| m.role == "fleet") {
+                let _ = refresh_fleet_list(&state).await;
+            }
+            tokio::time::sleep(Duration::from_secs(300)).await;
+        }
+    });
+}
+
+/// Fleet Control asks for a fresh list when it opens (admins)
+pub async fn handle_list_refresh(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let claims = extract_claims_or_local(&state, &headers)?;
+    require_admin(&claims)?;
+    match refresh_fleet_list(&state).await {
+        Ok(n) => Ok(Json(json!({ "ok": true, "machines": n }))),
+        Err(e) => Ok(Json(json!({ "ok": false, "error": e }))),
     }
 }

@@ -160,6 +160,14 @@ pub struct MachineDetails {
     pub color_accent: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// On the main Brum's entry in a machine that joined: the id the main Brum lists this
+    /// machine under, so the Fleet's list it hands out can leave this machine out (#214)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_id: Option<String>,
+    /// On the main Brum: machines of the Fleet that are not shown this one in the Fleet's
+    /// list (#214). Hidden, not locked: it still accepts the Fleet's logins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_from: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -169,7 +177,8 @@ pub struct PairedMachine {
     pub urls: Vec<String>,
     #[serde(default)]
     pub os: String,
-    /// "joined" (it joined this Brum), "main" (this Brum joined it) or "manual" (added by hand)
+    /// "joined" (it joined this Brum), "main" (this Brum joined it), "manual" (added by hand) or
+    /// "fleet" (another machine of the Fleet, listed by the main Brum, #214)
     pub role: String,
     pub paired_at: i64,
     pub paired_by: String,
@@ -356,6 +365,8 @@ impl PairedMachine {
                 read_only: n.read_only,
                 color_accent: n.color_accent.clone(),
                 tags: n.tags.clone(),
+                fleet_id: None,
+                hidden_from: Vec::new(),
             },
             has_token: n.token.as_deref().is_some_and(|t| !t.is_empty()),
             token: n.token.clone().filter(|t| !t.is_empty()),
@@ -432,6 +443,9 @@ pub struct JoinRequest {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct JoinAnswer {
     pub secret: String,
+    /// The id the main Brum lists the new machine under (#214)
+    #[serde(default)]
+    pub id: String,
     /// The main Brum's name and system, so the new machine can list it
     pub name: String,
     #[serde(default)]
@@ -534,6 +548,7 @@ pub fn join(main_url: &str, code: &str, my_name: &str, my_urls: Vec<String>, db_
         role: "main".into(),
         paired_at: chrono::Utc::now().timestamp(),
         paired_by: String::new(),
+        details: MachineDetails { fleet_id: Some(answer.id.clone()).filter(|i| !i.is_empty()), ..Default::default() },
         ..Default::default()
     })?;
     Ok(answer.name)
