@@ -5,6 +5,26 @@ All notable changes to **Brum** (formerly CommanderDog) will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.29.0] - 2026-12-16
+
+### Security
+- **Removing a Fleet Machine Now Locks It Out (GHSA-76w2-w6cw-q7fr, medium)**: Every machine in a Fleet holds the Fleet key, which signs logins for all of them. Taking a machine off the list did not take the key back, so a removed machine could still sign people in, admin included, on every other machine. **Remove** on a machine that joined now offers **Remove and lock out** (recommended): Brum changes the Fleet key and gives the new one only to the machines that stay. **Fleet Control → Fleet key → Change Fleet key…** does the same without removing anything. Before anything changes, Brum shows which machines get the new key, that everyone signs in again once, which API tokens stop working, and running copies between machines. A machine that missed the new key (offline, or an older Brum) joins again with a new code; **Join again** fills in the main Brum's address. Machines removed without locking out are listed in Fleet Control and on Admin Settings → Security & Safety until the key is changed. Every change is written to the Activity Log.
+
+### Changes
+- **How Powerful a Fleet Is, Said Plainly**: Making a pairing code says that a machine you add can act as any user, admin included, on every machine in the Fleet; joining says that whoever is admin on the main Brum is admin here too (also in `brum join`). Fleet Control and Security & Safety show how many machines share the Fleet key and when it last changed.
+- **Machines in a Fleet See Each Other (Closes #214)**: Machines that joined now list each other, not only the main Brum. Each asks the main Brum for the Fleet's list shortly after it starts, every five minutes and when Fleet Control is opened; the others show there as **In this Fleet** and can be opened straight away with the Fleet's login. Only the main Brum adds and removes machines. The list is signed with the Fleet key, so a machine whose key is out of date gets none. Needs 1.29.0 on the main Brum and the machines.
+- **Who Sees a Machine**: On the main Brum, **Edit** on a machine that joined has **Who sees this machine**, a list of the other machines with a tick each. Unticked machines no longer list it. This keeps lists tidy; it is not a lock, as the machine still accepts the Fleet's logins.
+- **Leave this Fleet**: On a machine that joined, the main Brum's card in Fleet Control has **Leave this Fleet**. The machine deletes the Fleet key, makes a key of its own and drops the Fleet's machines from its list; you stay signed in. To come back, join again with a new code.
+- **Fleet Control Tidied Up**: One card per machine with **Edit** and **Remove**; clicking a card shows its addresses, where it comes from, groups, start folder and the connection check. "Set Active" and the reset arrow are gone: **Edit → Undo my changes** forgets what your browser changed about a machine. Adding a machine by address, making an API token and saving or loading the browser's list are under **⋯ More**. Plain words throughout ("machines", not "nodes").
+- **Shift+Delete Deletes Permanently**: Shift+Delete and Shift+F8 skip the trash in panels and in the picture and document viewers, always after the "cannot be undone" question, as the keyboard manual already said.
+- **Removing Brum and Starting Clean**: A new manual explains how to remove Brum and all its data from Linux, Windows and Docker, or start again with a clean Brum.
+
+### Fixes
+- **Clearer Message When Another Machine Refuses Your Login**: The panel says "Can't sign in on …" instead of "Can't reach …" and explains why: the machine has no account with your name (with where to link it), or it does not share the Fleet key (join it again, after updating an older Brum). Fleet Control marks such machines **Can't sign in**, and the machine's details show whether your login works there. Before, such a machine looked online until it was opened, and was then marked offline.
+- **A Terminal Whose Shell Ends at Once Stays Open**: When a shell ended right after starting, the terminal only flashed and closed. The tab now stays open with what the shell printed and how it ended (exit code and time); typing `exit` still closes it. Brum's log records each terminal's shell, folder and exit.
+- **AltGr No Longer Triggers Shortcuts**: On keyboards where AltGr types characters such as `\`, `@`, `{` or `~` (Norwegian, German and others), Windows reports AltGr as Ctrl+Alt, so typing `\` or `~` outside a text box opened or closed the terminal. Characters typed with AltGr are never shortcuts now.
+- **Machines Open in the Panel You Are In**: Choosing a machine in the machine menu at the top or in search always switched the left panel. It now switches the panel you are in.
+
 ## [1.28.0] - 2026-12-11
 
 ### Changes
