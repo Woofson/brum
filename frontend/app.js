@@ -287,7 +287,7 @@ const BRUM_ACTIONS = new Set([
   'submitRemoteAuth', 'submitUnlockSession', 'swapDiffPaths', 'swapPanes', 'switchActiveEditorTab',
   'switchAdminTab', 'switchDockedEditorTab', 'switchGitTab', 'switchMenuBuilderCategory',
   'switchPaneNode', 'switchPaneTab', 'switchPdfTab', 'switchPropertiesTab', 'switchSettingsTab',
-  'switchSplitterTab', 'switchToFleetNode', 'syncAdminConfigScroll', 'syncDockedEditorInput',
+  'switchSplitterTab', 'switchToFleetNode', 'fleetMakeMain', 'syncAdminConfigScroll', 'syncDockedEditorInput',
   'syncDockedNotesInput', 'syncGutterScroll', 'syncHetznerFields', 'syncNotesGutter',
   'takeCadSnapshot', 'testAndSaveSyncthingConfig', 'testExternalProgram',
   'testFleetNodeConnection', 'testRemoteConnection', 'toggleActivateOnHover',
@@ -48071,6 +48071,12 @@ async function fleetPairListPaired() {
   const inFile = (App.config?.fleet?.nodes || []).filter(n => !list.some(m => m.id === n.id));
   const rows = list.map(m => {
     const urls = `<br><span class="bk-mono fp-muted">${escapeHtml((m.urls || []).join(', '))}</span>`;
+    if (m.role === 'rejoin') {
+      return `<div class="fp-paired-row">
+        <span><b>${escapeHtml(m.name)}</b> <small>was in ${escapeHtml(m.paired_by || 'the old')} Fleet, still to join here</small>${urls}</span>
+        <button class="btn btn-xs" data-on-click="fleetPairRemove" data-click-args="${actionArgs(m.id, m.name)}" title="Leave it out of this Fleet"><i data-lucide="trash-2"></i> Remove</button>
+      </div>`;
+    }
     if (m.role === 'fleet') {
       return `<div class="fp-paired-row">
         <span><b>${escapeHtml(m.name)}</b> <small>in this Fleet, listed by ${escapeHtml(m.paired_by || 'the main Brum')}</small>${urls}</span>
@@ -48596,6 +48602,8 @@ async function fleetPanelLoad(refreshList) {
     const resp = await fetch('/api/fleet/paired');
     if (resp.ok) fleetPair.machines = await resp.json();
   } catch (_) { /* cards show what the browser knows */ }
+  const makeMain = document.getElementById('fleet-more-make-main');
+  if (makeMain) makeMain.style.display = fleetPanel.mode === 'member' ? '' : 'none';
   renderFleetManagerList();
   renderFleetSwitcherDropdown();
   fleetCheckAccessAll();
@@ -48630,7 +48638,7 @@ async function fleetCheckAccessAll() {
 /** Where a machine in the list comes from, which decides what Remove does */
 function fleetMachineKind(n) {
   const kept = (fleetPair.machines || []).find(m => m.id === n.id);
-  if (kept) return kept.role; // 'joined', 'main', 'manual' or 'fleet' (listed by the main Brum)
+  if (kept) return kept.role; // 'joined', 'main', 'manual', 'fleet' (listed by the main Brum) or 'rejoin' (#215)
   if (n.is_static) return 'file'; // listed by the server, written in config.toml
   return 'browser'; // added in this browser only
 }
@@ -48692,18 +48700,21 @@ function renderFleetManagerList() {
       joined: '',
       main: '<span class="fleet-tag-pill fleet-pill-main" title="This Brum joined its Fleet; the Fleet key is managed there">Main Brum</span>',
       fleet: '<span class="fleet-tag-pill" style="opacity: 0.75;" title="Another machine of this Fleet, listed by the main Brum">In this Fleet</span>',
+      rejoin: '<span class="fleet-tag-pill fleet-pill-refused" title="Was in the old Fleet: it joins this Brum with a new code">Still to rejoin</span>',
       manual: '<span class="fleet-tag-pill" style="opacity: 0.75;" title="Added by address, for everyone on this Brum">By address</span>',
       file: '<span class="fleet-tag-pill" style="opacity: 0.75;" title="Written in config.toml; change or remove it there">config.toml</span>',
       browser: '<span class="fleet-tag-pill" style="opacity: 0.75;" title="Added in this browser only">This browser</span>',
     }[kind] || '';
     const acc = (fleetPanel.access || {})[n.id];
-    const refusedPill = acc && !acc.ok ? `<span class="fleet-tag-pill fleet-pill-refused" title="${escapeHtml(acc.text)}">Can't sign in</span>` : '';
+    const refusedPill = acc && !acc.ok && kind !== 'rejoin' ? `<span class="fleet-tag-pill fleet-pill-refused" title="${escapeHtml(acc.text)}">Can't sign in</span>` : '';
     const changed = n.user_override ? '<span class="fleet-tag-pill" style="font-size: 8.5px; background: rgba(245, 158, 11, 0.15); color: #f59e0b;" title="You changed how this browser shows it; Edit → Undo my changes">Changed here</span>' : '';
 
     // Remove, or Leave on a machine that joined this one's main Brum
     let last = '';
     if (kind === 'main') {
       if (admin && fleetPanel.mode === 'member') last = btn('fleetLeaveFleet', n.id, 'log-out', 'Leave this Fleet', 'Stop being part of this Fleet: this Brum gets a key of its own', 'fleet-card-btn-danger');
+    } else if (kind === 'rejoin') {
+      if (admin) last = btn('openFleetPairing', n.id, 'key-round', 'Make code', 'A pairing code for this machine to join this Brum') + btn('fleetMachineRemove', n.id, 'trash-2', 'Remove', 'Leave it out of this Fleet', 'fleet-card-btn-danger');
     } else if (kind === 'browser') {
       last = btn('fleetMachineRemove', n.id, 'trash-2', 'Remove', 'Remove from this browser\'s list', 'fleet-card-btn-danger');
     } else if ((kind === 'joined' || kind === 'manual') && admin && fleetPanel.mode !== 'member') {
@@ -48771,6 +48782,7 @@ function fleetShowMachine(id) {
     joined: 'Joined this Fleet with a pairing code',
     main: 'The main Brum: this machine joined its Fleet',
     fleet: 'In this Fleet: listed by the main Brum, which also removes it',
+    rejoin: 'Was in the old Fleet. It does not share this Fleet\'s key yet: make a code here (Make code), then on it open Fleet Control → Fleet key → Join again',
     manual: 'Added by address, for everyone on this Brum',
     file: 'Written in config.toml',
     browser: 'Added in this browser only',
@@ -48788,7 +48800,11 @@ function fleetShowMachine(id) {
     ['Start folder', starts.length ? escapeHtml(starts.join(', ')) : '<span class="fleet-info-dim">the home folder</span>'],
   ];
   const acc = (fleetPanel.access || {})[node.id];
-  if (acc) lines.unshift(['Your login', acc.ok ? '<span class="fleet-info-ok">Works</span>' : `<span class="fleet-info-bad">${escapeHtml(acc.text)}</span>`]);
+  // The old main Brum does not answer: it may be gone for good (#215)
+  if (kind === 'main' && node.status === 'offline' && fleetPanel.mode === 'member' && (isAdminUser() || App.isStandalone)) {
+    lines.unshift(['Not answering', '<span class="fleet-info-bad">If this main Brum is gone for good, you can make this machine the main Brum: ⋯ More → Make this the main Brum.</span>']);
+  }
+  if (acc && kind !== 'rejoin') lines.unshift(['Your login', acc.ok ? '<span class="fleet-info-ok">Works</span>' : `<span class="fleet-info-bad">${escapeHtml(acc.text)}</span>`]);
   const seen = fleetSeenByText(node);
   if (seen) lines.push(['Seen by', escapeHtml(seen)]);
   if (node.user_override) lines.push(['Changed here', 'You changed how this browser shows it (Edit → Undo my changes)']);
@@ -48939,6 +48955,45 @@ async function fleetLeaveFleet(id) {
   }
   showToast(`This Brum left ${mainName}'s Fleet and has a key of its own now.`, 'success');
   if (getActiveFleetNodeId() === id) localStorage.removeItem(FLEET_ACTIVE_KEY);
+  await fleetPairRefreshNodes();
+  await fleetPanelLoad();
+  fleetKeyLine();
+  renderFleetSwitcherDropdown();
+}
+
+/** #215: the old main Brum is gone for good, so this machine takes over */
+async function fleetMakeMain() {
+  closeFleetMoreMenu();
+  const main = (fleetPair.machines || []).find(m => m.role === 'main');
+  const mainName = main ? main.name : 'the main Brum';
+  const others = (fleetPair.machines || []).filter(m => m.role === 'fleet').map(m => m.name);
+  const ok = await showConfirmDialog({
+    title: 'Make this the main Brum?',
+    subtitle: `Only when ${mainName} is gone for good`,
+    message: `Use this only when ${mainName} is gone for good: a dead disk, reinstalled, lost or stolen. If it comes back, it is no longer part of the Fleet.\n\nThis Brum makes a new Fleet key and becomes the main Brum. After that:\n\n• Logins and API tokens from ${mainName} stop working here at once. You stay signed in here; other people sign in again.\n• ${others.length ? `The other machines (${others.join(', ')}) must join this Brum with a new code each. They stay in the list as "Still to rejoin", with a Make code button.` : 'Other machines join this Brum with a pairing code, as on a new main Brum.'}\n• This machine makes pairing codes and manages the Fleet key from now on.`,
+    icon: 'crown',
+    type: 'danger',
+    confirmText: 'Make this the main Brum',
+  });
+  if (!ok) return;
+  let r = {};
+  try {
+    const resp = await fetch('/api/fleet/become-main', { method: 'POST' });
+    const text = await resp.text();
+    try { r = JSON.parse(text); } catch (_) { r = {}; }
+    if (!resp.ok) throw new Error(r.error || text);
+  } catch (e) {
+    showToast(`Could not make this the main Brum: ${e.message || e}`, 'error');
+    return;
+  }
+  if (!r.signed_in) {
+    showToast('This Brum is the main Brum now. Sign in again to go on.', 'success');
+    setTimeout(() => window.location.reload(), 1500);
+    return;
+  }
+  const n = (r.rejoin || []).length;
+  showToast(`This Brum is the main Brum now.${n ? ` ${n} machine${n === 1 ? '' : 's'} still to join again.` : ''}`, 'success');
+  if (main && getActiveFleetNodeId() === main.id) localStorage.removeItem(FLEET_ACTIVE_KEY);
   await fleetPairRefreshNodes();
   await fleetPanelLoad();
   fleetKeyLine();

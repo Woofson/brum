@@ -304,7 +304,53 @@ pub async fn handle_leave(
     }
     let main = main_machine();
     let main_name = main.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| "the main Brum".into());
+    use_key_of_own(&state)?;
+    for m in pairing::list().into_iter().filter(|m| m.role == "main" || m.role == "fleet") {
+        let _ = pairing::remove(&m.id);
+        crate::tools::fleet_tls::forget_machine(&m.id);
+    }
+    crate::tools::activity::record(&claims.sub, "left the Fleet", &main_name, "this machine signs with a key of its own now", true);
+    Ok(with_fresh_login(&state, &headers, connect_info, &claims, json!({ "left": main_name })))
+}
 
+/// On a machine that joined, when the main Brum is gone for good (#215): this machine makes a
+/// Fleet key of its own and becomes the main Brum. The old main Brum is forgotten; the Fleet's
+/// other machines stay listed as "rejoin" until each joins here with a new code.
+pub async fn handle_become_main(
+    State(state): State<AppState>,
+    connect_info: Option<ConnectInfo<std::net::SocketAddr>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let claims = extract_claims_or_local(&state, &headers)?;
+    require_admin(&claims)?;
+    match mode(&state) {
+        Mode::Member => {}
+        Mode::Main => return Err(bad("This Brum is the main Brum already")),
+        Mode::Configured => return Err(bad("The key is set in config.toml or an environment variable; remove it there")),
+    }
+    let old_main = main_machine().map(|m| m.name).unwrap_or_else(|| "the old main Brum".into());
+    use_key_of_own(&state)?;
+    let mut rejoin = Vec::new();
+    for m in pairing::list() {
+        match m.role.as_str() {
+            "main" => {
+                let _ = pairing::remove(&m.id);
+                crate::tools::fleet_tls::forget_machine(&m.id);
+            }
+            "fleet" => {
+                rejoin.push(m.name.clone());
+                let _ = pairing::add(PairedMachine { role: "rejoin".into(), paired_by: old_main.clone(), ..m });
+            }
+            _ => {}
+        }
+    }
+    let detail = if rejoin.is_empty() { "no other machines to join again".to_string() } else { format!("to join again: {}", rejoin.join(", ")) };
+    crate::tools::activity::record(&claims.sub, "became the main Brum", &old_main, &detail, true);
+    Ok(with_fresh_login(&state, &headers, connect_info, &claims, json!({ "old_main": old_main, "rejoin": rejoin })))
+}
+
+/// This machine stops using the Fleet's key and signs with a new key of its own
+fn use_key_of_own(state: &AppState) -> Result<(), ApiError> {
     // A new key first: if that fails, nothing has changed
     let (salt, key) = crate::auth::new_own_signing_key().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     state.auth.use_own_new_key(&salt, &key).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -316,12 +362,7 @@ pub async fn handle_leave(
         }
     }
     fleet_key::clear_next(db);
-    for m in pairing::list().into_iter().filter(|m| m.role == "main" || m.role == "fleet") {
-        let _ = pairing::remove(&m.id);
-        crate::tools::fleet_tls::forget_machine(&m.id);
-    }
-    crate::tools::activity::record(&claims.sub, "left the Fleet", &main_name, "this machine signs with a key of its own now", true);
-    Ok(with_fresh_login(&state, &headers, connect_info, &claims, json!({ "left": main_name })))
+    Ok(())
 }
 
 /// On a machine that joined: whether its key is still the Fleet's key, asked of the main Brum

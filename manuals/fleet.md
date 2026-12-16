@@ -73,8 +73,9 @@ Make a new code on the main Brum and join from the media PC the same way.
 * Machines marked **In this Fleet** (on a machine that joined) come from the main Brum's list; they have no Remove there.
 * **Remove** (admins, on the main Brum): see [Removing a machine and locking it out](#removing-a-machine-and-locking-it-out).
 * **Leave this Fleet** (admins, on a machine that joined): on the main Brum's card instead of Remove. See [Leaving a Fleet](#leaving-a-fleet).
+* **Still to rejoin**: after this machine became the main Brum, the old Fleet's machines until they join here; **Make code** makes their code. See [When the main Brum is gone](#when-the-main-brum-is-gone).
 
-At the top: **Add machine** (a pairing code), **Fleet key**, **Join a Fleet**, and **⋯ More** with **Add by address (advanced)**, **Make an API token**, and saving or loading the list of machines this browser knows. The ⟳ button checks again which machines are online.
+At the top: **Add machine** (a pairing code), **Fleet key**, **Join a Fleet**, and **⋯ More** with **Add by address (advanced)**, **Make an API token**, **Make this the main Brum** (on a machine that joined), and saving or loading the list of machines this browser knows. The ⟳ button checks again which machines are online.
 
 ### Adding machines by hand instead
 
@@ -210,6 +211,21 @@ On a machine that joined, the main Brum's card in **Manage Fleet** has **Leave t
 * keeps you signed in; other people sign in again.
 
 The main Brum still lists the machine afterwards: an admin there removes it (**Only remove from the list** is enough, since the machine no longer uses the key). To come back, join again with a new code. Leaving is written to the Activity Log.
+
+### When the main Brum is gone
+
+The main Brum is the only one that adds machines, removes them and changes the Fleet key. If it is gone for good (a dead disk, reinstalled, lost or stolen), the other machines keep working with each other, but nobody can add or lock out a machine any more. Then one of them takes over: on that machine, **Manage Fleet → ⋯ More → Make this the main Brum** (admins). When the main Brum does not answer, its details in Manage Fleet point there too.
+
+Brum explains first, then:
+
+* makes a new Fleet key, so logins and API tokens from the old main Brum stop working on this machine at once; you stay signed in, other people sign in again;
+* takes the old main Brum off its list; if it ever comes back, it is no longer part of the Fleet;
+* becomes the main Brum: it makes pairing codes and manages the Fleet key from now on;
+* keeps the Fleet's other machines in its list as **Still to rejoin**, each with **Make code**.
+
+Each of the other machines then joins the new main Brum: click **Make code** on its card, and on that machine open **Manage Fleet → Fleet key → Join again** (or **Join a Fleet**) with the new main Brum's address and the code. It forgets the old main Brum and its list, and shows up as a normal machine of the Fleet. A machine you do not want back: **Remove** on its card. Taking over is written to the Activity Log.
+
+Use this only when the old main Brum is really gone. While it still runs, the two Fleets do not accept each other's logins.
 
 ### Keys set by hand
 

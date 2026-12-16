@@ -63,7 +63,9 @@ pub async fn handle_pairing_join(State(state): State<AppState>, serving: Option<
         (None, _) => pairing::redeem(&req.code, &name),
     };
     let by = redeemed.map_err(|e| (StatusCode::FORBIDDEN, json!({ "error": e }).to_string()))?;
-    let existing = pairing::list().into_iter().find(|m| m.urls.iter().any(|u| urls.contains(u)));
+    let existing = pairing::list().into_iter().find(|m| m.urls.iter().any(|u| urls.contains(u)))
+        // A machine of the old Fleet that joins here after this Brum became the main Brum (#215)
+        .or_else(|| pairing::list().into_iter().find(|m| m.role == "rejoin" && m.name.eq_ignore_ascii_case(&name)));
     let taken: Vec<String> = crate::server::fleet::all_nodes(&state).into_iter().map(|n| n.id).collect();
     // Joining again keeps which machines it is hidden from
     let hidden_from = existing.as_ref().map(|m| m.details.hidden_from.clone()).unwrap_or_default();

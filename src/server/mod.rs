@@ -282,6 +282,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/fleet/key/change", post(fleet_key_handlers::handle_key_change))
         .route("/api/fleet/key/main-status", get(fleet_key_handlers::handle_key_main_status))
         .route("/api/fleet/leave", post(fleet_key_handlers::handle_leave))
+        .route("/api/fleet/become-main", post(fleet_key_handlers::handle_become_main))
         .route("/api/fleet/list/refresh", post(fleet_key_handlers::handle_list_refresh))
         .route("/api/public/fleet/key", post(fleet_key_handlers::handle_key_message))
         .route("/api/fleet/paired/:id", axum::routing::delete(pairing_handlers::handle_remove_paired))

@@ -178,7 +178,8 @@ pub struct PairedMachine {
     #[serde(default)]
     pub os: String,
     /// "joined" (it joined this Brum), "main" (this Brum joined it), "manual" (added by hand) or
-    /// "fleet" (another machine of the Fleet, listed by the main Brum, #214)
+    /// "fleet" (another machine of the Fleet, listed by the main Brum, #214), "rejoin" (on a
+    /// machine that became the main Brum: was in the old Fleet, has not joined here yet, #215)
     pub role: String,
     pub paired_at: i64,
     pub paired_by: String,
@@ -539,6 +540,11 @@ pub fn join(main_url: &str, code: &str, my_name: &str, my_urls: Vec<String>, db_
     // The main Brum proved it knows the code for this certificate: remember it
     if let Some(fp) = &main_certificate {
         crate::tools::fleet_tls::trust(&id, std::slice::from_ref(&main_url), fp, "pairing")?;
+    }
+    // A machine is in one Fleet: an earlier main Brum and its list are forgotten (#215)
+    for m in list().into_iter().filter(|m| m.id != id && matches!(m.role.as_str(), "main" | "fleet" | "rejoin")) {
+        let _ = remove(&m.id);
+        crate::tools::fleet_tls::forget_machine(&m.id);
     }
     add(PairedMachine {
         id,

@@ -418,3 +418,74 @@ async fn machines_that_joined_see_each_other() {
     drop(a_brum);
     drop(main_brum);
 }
+
+#[tokio::test]
+async fn a_machine_takes_over_when_the_main_brum_is_gone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (main_dir, a_dir, b_dir) = (tmp.path().join("main"), tmp.path().join("a"), tmp.path().join("b"));
+    let (main_port, a_port, b_port) = (free_port(), free_port(), free_port());
+    for (d, p) in [(&main_dir, main_port), (&a_dir, a_port), (&b_dir, b_port)] {
+        write_config(d, p);
+    }
+    let c = reqwest::Client::new();
+    let main = format!("http://127.0.0.1:{main_port}");
+    let alpha = format!("http://127.0.0.1:{a_port}");
+
+    let main_brum = start(&main_dir, main_port).await;
+    let admin = login(main_port).await;
+    join(&a_dir, &main, &code(&main, &admin).await, "alpha");
+    join(&b_dir, &main, &code(&main, &admin).await, "bravo");
+    drop(main_brum);
+    point_at_loopback(&main_dir, &[("alpha", a_port), ("bravo", b_port)]);
+    let main_brum = start(&main_dir, main_port).await;
+    let _a_brum = start(&a_dir, a_port).await;
+    let mut b_brum = start(&b_dir, b_port).await;
+    let r: Value = c.post(format!("{alpha}/api/fleet/list/refresh")).bearer_auth(&admin).send().await.unwrap().json().await.unwrap();
+    assert_eq!(r["machines"], 1, "alpha lists bravo: {r}");
+
+    // Only a machine that joined can take over
+    let r = c.post(format!("{main}/api/fleet/become-main")).bearer_auth(&admin).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 400, "the main Brum is the main Brum already");
+
+    // The main Brum is gone for good; alpha takes over
+    drop(main_brum);
+    let resp = c.post(format!("{alpha}/api/fleet/become-main")).bearer_auth(&admin).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let r: Value = resp.json().await.unwrap();
+    assert_eq!(r["signed_in"], true, "{r}");
+    assert_eq!(r["rejoin"], json!(["bravo"]), "{r}");
+    let fresh = r["token"].as_str().unwrap().to_string();
+
+    // The old Fleet's logins stop working on alpha at once; alpha's own work; alpha is the main Brum
+    assert!(!works(a_port, &admin).await, "the old main Brum's login no longer works on alpha");
+    assert!(works(a_port, &fresh).await, "the admin stays signed in on alpha");
+    assert!(!a_dir.join("fleet-secret.key").exists());
+    let st: Value = c.get(format!("{alpha}/api/fleet/key")).bearer_auth(&fresh).send().await.unwrap().json().await.unwrap();
+    assert_eq!(st["mode"], "main", "{st}");
+    let paired: Value = c.get(format!("{alpha}/api/fleet/paired")).bearer_auth(&fresh).send().await.unwrap().json().await.unwrap();
+    let roles: Vec<(String, String)> = paired.as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap().to_string(), m["role"].as_str().unwrap().to_string())).collect();
+    assert_eq!(roles, vec![("bravo".to_string(), "rejoin".to_string())], "the old main is gone, bravo is still to rejoin");
+    // A second time is refused: it is the main Brum now
+    let r = c.post(format!("{alpha}/api/fleet/become-main")).bearer_auth(&fresh).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 400);
+    // The list refresh leaves the machines still to rejoin alone
+    let _ = c.post(format!("{alpha}/api/fleet/list/refresh")).bearer_auth(&fresh).send().await.unwrap();
+    let paired: Value = c.get(format!("{alpha}/api/fleet/paired")).bearer_auth(&fresh).send().await.unwrap().json().await.unwrap();
+    assert_eq!(paired.as_array().unwrap().len(), 1, "{paired}");
+
+    // bravo joins alpha with a new code: it becomes a machine that joined, not a second entry,
+    // and bravo forgets the old main Brum
+    drop(b_brum);
+    join(&b_dir, &alpha, &code(&alpha, &fresh).await, "bravo");
+    b_brum = start(&b_dir, b_port).await;
+    assert!(works(b_port, &fresh).await, "alpha's login works on bravo after it joined again");
+    assert!(!works(b_port, &admin).await, "the old Fleet's login does not");
+    let paired: Value = c.get(format!("{alpha}/api/fleet/paired")).bearer_auth(&fresh).send().await.unwrap().json().await.unwrap();
+    let roles: Vec<(String, String)> = paired.as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap().to_string(), m["role"].as_str().unwrap().to_string())).collect();
+    assert_eq!(roles, vec![("bravo".to_string(), "joined".to_string())], "{paired}");
+    let on_bravo: Value = c.get(format!("http://127.0.0.1:{b_port}/api/fleet/paired")).bearer_auth(&fresh).send().await.unwrap().json().await.unwrap();
+    let mains: Vec<&str> = on_bravo.as_array().unwrap().iter().filter(|m| m["role"] == "main").map(|m| m["name"].as_str().unwrap()).collect();
+    assert_eq!(mains.len(), 1, "bravo has one main Brum: {on_bravo}");
+    assert!(!on_bravo.as_array().unwrap().iter().any(|m| m["role"] == "fleet" || m["role"] == "rejoin"), "{on_bravo}");
+    drop(b_brum);
+}
