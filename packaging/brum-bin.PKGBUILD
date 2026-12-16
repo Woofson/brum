@@ -12,7 +12,7 @@ depends=('glibc' 'sqlite' 'libssh2' 'openssl' 'ca-certificates')
 optdepends=('proton-drive-cli-bin: Proton Drive (Brum can also install it in Settings)')
 backup=('etc/brum/config.toml')
 source=("brum-v${pkgver}-linux-${arch}.tar.gz::https://github.com/Woofson/brum/releases/download/v${pkgver}/brum-v${pkgver}-linux-${arch}.tar.gz")
-sha256sums=('af8b99e0dd25b0df7427c8c46c0ab14e46920c7fd7f10b950060224616eae424')
+sha256sums=('a7f625fc6d47ff9ef75387e1195d0b3648e76fe6bc5bb02159caf2ffb85de95b')
 
 package() {
     cd "$srcdir/brum-v${pkgver}-linux-${arch}"
