@@ -13852,9 +13852,17 @@ function parseKeyboardShortcut(shortcutStr) {
 /**
  * Match a KeyboardEvent against a declared shortcut string
  */
+/** AltGr types characters such as \ @ { } [ ] ~ $ €. Windows reports it as Ctrl+Alt, so
+ *  without this check typing a backslash would look like Ctrl+\. Never a shortcut. */
+function isAltGrTyping(e) {
+  if (e.getModifierState && e.getModifierState('AltGraph')) return true;
+  return !!(e.ctrlKey && e.altKey && !e.metaKey && typeof e.key === 'string' && e.key.length === 1 && !/[a-z0-9]/i.test(e.key));
+}
+
 function matchKeyboardShortcut(e, shortcutStr) {
   const parsed = parseKeyboardShortcut(shortcutStr);
   if (!parsed) return false;
+  if (isAltGrTyping(e)) return false;
 
   // Modifiers matching
   if (parsed.ctrl && parsed.meta) {
@@ -14190,6 +14198,8 @@ function setupKeyboardNavigation() {
     if (App.isLocked || document.documentElement.classList.contains('auth-pending-lock') || document.documentElement.classList.contains('auth-pending-login')) {
       return;
     }
+    // A character typed with AltGr, not a Ctrl shortcut
+    if (isAltGrTyping(e)) return;
 
     // Global Spotlight Trigger (Ctrl+K, Cmd+K, Ctrl+P)
     if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K' || e.key === 'p' || e.key === 'P')) {
@@ -14354,7 +14364,7 @@ function setupKeyboardNavigation() {
       if (e.key === '-') { e.preventDefault(); zoomImage(-0.2); return; }
       if (e.key === '0') { e.preventDefault(); resetImageTransform(); return; }
       if (e.key.toLowerCase() === 'r') { e.preventDefault(); rotateImage(90); return; }
-      if (e.key === 'F8' || e.key === 'Delete') { e.preventDefault(); imageViewerDeleteCurrent(); return; }
+      if (e.key === 'F8' || e.key === 'Delete') { e.preventDefault(); imageViewerDeleteCurrent(e.shiftKey); return; }
       if (e.key === 'F6') { e.preventDefault(); imageViewerMoveCurrent(); return; }
       if (e.key === 'F5') { e.preventDefault(); imageViewerCopyCurrent(); return; }
       if (e.key === 'F2') { e.preventDefault(); imageViewerRenameCurrent(); return; }
@@ -14362,7 +14372,7 @@ function setupKeyboardNavigation() {
 
     const docModal = document.getElementById('doc-viewer-modal');
     if (docModal && docModal.classList.contains('active')) {
-      if (e.key === 'F8' || e.key === 'Delete') { e.preventDefault(); docViewerDeleteCurrent(); return; }
+      if (e.key === 'F8' || e.key === 'Delete') { e.preventDefault(); docViewerDeleteCurrent(e.shiftKey); return; }
       if (e.key === 'F6') { e.preventDefault(); docViewerMoveCurrent(); return; }
       if (e.key === 'F5') { e.preventDefault(); docViewerCopyCurrent(); return; }
       if (e.key === 'F2') { e.preventDefault(); docViewerRenameCurrent(); return; }
@@ -14388,7 +14398,7 @@ function setupKeyboardNavigation() {
       case 'F6': e.preventDefault(); triggerMove(); break;
       case 'F7': e.preventDefault(); triggerMkdir(); break;
       case 'F8':
-      case 'Delete': e.preventDefault(); triggerDelete(); break;
+      case 'Delete': e.preventDefault(); triggerDelete(e.shiftKey); break;
       case 'F9': e.preventDefault(); triggerDiff(); break;
       case 'F10': e.preventDefault(); openSettingsModal(); break;
       case 'F12': e.preventDefault(); lockSession(); break;
@@ -29319,12 +29329,13 @@ function openRenameModal(targetPaneIdx, item) {
   if (confirmBtn) confirmBtn.onclick = executeRename;
 }
 
-async function triggerDelete() {
+/** permanent: Shift+Delete / Shift+F8 skip the trash, like most file managers */
+async function triggerDelete(permanent) {
   const paths = getSelectedOrCursorPaths();
   if (paths.length === 0) return;
 
   const targetPaneIdx = (App.contextPaneIndex !== null && App.contextPaneIndex !== undefined) ? App.contextPaneIndex : App.activePaneIndex;
-  const useTrash = App.trashEnabled !== false;
+  const useTrash = permanent !== true && App.trashEnabled !== false;
   const customTrash = App.customTrashDir || null;
   const trashName = getTrashDisplayName(false);
   const itemNames = paths.map(p => sanitizeCredentials(p).split('/').pop() || p);
@@ -33614,6 +33625,8 @@ function createTerminalInstance(tab) {
       return;
     }
     if (tab.ws && tab.ws.readyState === WebSocket.OPEN) {
+      // Focus reports (ESC [ I / ESC [ O) are sent by the terminal itself, not typed
+      if (data !== '\x1b[I' && data !== '\x1b[O') tab.typed = true;
       tab.ws.send(data);
     }
   });
@@ -33738,6 +33751,7 @@ function getWsUrl(endpoint) {
 
 function connectTerminalTab(tab, cwd) {
   tab.connectTime = Date.now();
+  tab.typed = false;
   if (termActiveTab === tab) termConnectTime = tab.connectTime;
   dropTerminalSocket(tab);
 
@@ -33834,6 +33848,21 @@ function connectTerminalTab(tab, cwd) {
         if (typeof showToast === 'function') {
           showToast(`Terminal disconnected: connection rejected by host (${code})`, 'error');
         }
+        return;
+      }
+
+      // Brum says how the shell ended: "brum:ended:<exit code>:<ms>" or "brum:failed"
+      const reason = (event && event.reason) || '';
+      if (reason === 'brum:failed') return; // the reason is already written in the tab
+      if (reason.startsWith('brum:ended:') && !tab.typed) {
+        // Nobody typed `exit`: keep the tab, so what the shell said can be read
+        const [, , code, ms] = reason.split(':');
+        const secs = (Number(ms) || 0) / 1000;
+        const when = secs < 10 ? `right after starting (${secs.toFixed(1)} s)` : `after ${Math.round(secs)} s`;
+        const msg = `\r\n\x1b[33m[Brum] The shell ended ${when}, with exit code ${code}. This tab stays open so you can read what it said; close it with ×.\x1b[0m\r\n`;
+        if (tab.instance) tab.instance.write(msg); else appendTerminalTextFallback(tab, msg);
+        tab.label = `${tab.label} (ended)`;
+        renderTerminalTabs();
         return;
       }
 
@@ -35647,12 +35676,12 @@ function downloadCurrentImage() {
   }
 }
 
-async function imageViewerDeleteCurrent() {
+async function imageViewerDeleteCurrent(permanent) {
   if (!currentImageList || currentImageList.length === 0) return;
   const filePath = currentImageList[currentImageIndex];
   if (!filePath) return;
 
-  const useTrash = App.trashEnabled !== false;
+  const useTrash = permanent !== true && App.trashEnabled !== false;
   const customTrash = App.customTrashDir || null;
   const trashName = getTrashDisplayName(false);
   const fileName = filePath.split(/[\\/]/).pop() || filePath;
@@ -36709,11 +36738,11 @@ function docViewerEditFile() {
   }
 }
 
-async function docViewerDeleteCurrent() {
+async function docViewerDeleteCurrent(permanent) {
   if (!currentDocViewerPath) return;
   const filePath = currentDocViewerPath;
 
-  const useTrash = App.trashEnabled !== false;
+  const useTrash = permanent !== true && App.trashEnabled !== false;
   const customTrash = App.customTrashDir || null;
   const trashName = getTrashDisplayName(false);
   const fileName = filePath.split(/[\\/]/).pop() || filePath;

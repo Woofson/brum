@@ -646,13 +646,12 @@ fn resolve_unix_shell(
 }
 
 async fn handle_terminal_socket(
-    socket: WebSocket,
+    mut socket: WebSocket,
     query: TerminalQuery,
     claims: Claims,
     terminal_config: TerminalConfig,
     auth: Arc<crate::auth::AuthManager>,
 ) {
-    let _ = &claims;
     let pty_system = native_pty_system();
     let cols = query.cols.unwrap_or(100).max(10);
     let rows = query.rows.unwrap_or(24).max(2);
@@ -843,13 +842,21 @@ async fn handle_terminal_socket(
         cmd.env_remove(var);
     }
 
+    // What is started, for the log and for a message in the page when it ends at once
+    let shell_name = cmd.get_argv().first().map(|a| a.to_string_lossy().to_string()).unwrap_or_default();
+    let shell_cwd = cmd.get_cwd().map(|c| c.to_string_lossy().to_string()).unwrap_or_default();
     let mut child = match pair.slave.spawn_command(cmd) {
         Ok(c) => c,
         Err(e) => {
-            error!("Failed to spawn shell process in PTY: {}", e);
+            error!("Terminal: could not start '{}' for '{}' in '{}': {}", shell_name, claims.sub, shell_cwd, e);
+            let msg = format!("\r\n\x1b[31m[Brum] Could not start the shell {}: {}\x1b[0m\r\n", shell_name, e);
+            let _ = socket.send(Message::Text(msg)).await;
+            let _ = socket.send(Message::Close(Some(close_frame("brum:failed".to_string())))).await;
             return;
         }
     };
+    tracing::info!("Terminal: started '{}' for '{}' in '{}'", shell_name, claims.sub, shell_cwd);
+    let started = std::time::Instant::now();
 
     drop(pair.slave);
 
@@ -975,17 +982,40 @@ async fn handle_terminal_socket(
         }
     });
 
-    tokio::select! {
-        _ = &mut pty_to_ws => {},
-        _ = &mut ws_to_pty => {},
-    }
+    let shell_ended = tokio::select! {
+        _ = &mut pty_to_ws => true,
+        _ = &mut ws_to_pty => false,
+    };
 
     // Whichever side ended, end the other too: a shell that exits hangs up the page's connection
     pty_to_ws.abort();
     ws_to_pty.abort();
-    let _ = ws_sender.lock().await.send(Message::Close(None)).await;
+    let ms = started.elapsed().as_millis();
+    if shell_ended {
+        // The exit code arrives just after the output ends
+        let mut code = None;
+        for _ in 0..20 {
+            if let Ok(Some(st)) = child.try_wait() {
+                code = Some(st.exit_code());
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let code_text = code.map(|c| c.to_string()).unwrap_or_else(|| "unknown".into());
+        tracing::info!("Terminal: '{}' for '{}' ended after {} ms with exit code {}", shell_name, claims.sub, ms, code_text);
+        // The page keeps the tab open with this when nobody typed `exit`
+        let reason = format!("brum:ended:{}:{}", code_text, ms);
+        let _ = ws_sender.lock().await.send(Message::Close(Some(close_frame(reason)))).await;
+    } else {
+        tracing::debug!("Terminal: page closed the terminal of '{}' after {} ms", claims.sub, ms);
+        let _ = ws_sender.lock().await.send(Message::Close(None)).await;
+    }
 
     let _ = child.kill();
+}
+
+fn close_frame(reason: String) -> axum::extract::ws::CloseFrame<'static> {
+    axum::extract::ws::CloseFrame { code: 1000, reason: std::borrow::Cow::Owned(reason) }
 }
 
 #[cfg(test)]
