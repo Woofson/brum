@@ -286,3 +286,59 @@ async fn a_machine_that_missed_the_go_ahead_switches_at_its_first_new_login() {
     assert_eq!(std::fs::read_to_string(a_dir.join("fleet-secret.key")).unwrap().trim(), next);
     assert!(!a_dir.join("fleet-secret.next").exists());
 }
+
+#[tokio::test]
+async fn a_machine_that_leaves_the_fleet_gets_a_key_of_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (main_dir, a_dir) = (tmp.path().join("main"), tmp.path().join("a"));
+    let (main_port, a_port) = (free_port(), free_port());
+    for (d, p) in [(&main_dir, main_port), (&a_dir, a_port)] {
+        write_config(d, p);
+    }
+    let c = reqwest::Client::new();
+    let main = format!("http://127.0.0.1:{main_port}");
+    let member = format!("http://127.0.0.1:{a_port}");
+
+    let _main_brum = start(&main_dir, main_port).await;
+    let admin = login(main_port).await;
+    join(&a_dir, &main, &code(&main, &admin).await, "alpha");
+    let mut a_brum = start(&a_dir, a_port).await;
+    assert!(works(a_port, &admin).await, "before: the main Brum's login works on alpha");
+
+    // Only a machine that joined can leave
+    let r = c.post(format!("{main}/api/fleet/leave")).bearer_auth(&admin).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 400, "the main Brum cannot leave its own Fleet");
+    let st: Value = c.get(format!("{member}/api/fleet/key")).bearer_auth(&admin).send().await.unwrap().json().await.unwrap();
+    assert_eq!(st["mode"], "member", "{st}");
+
+    let resp = c.post(format!("{member}/api/fleet/leave")).bearer_auth(&admin).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let r: Value = resp.json().await.unwrap();
+    assert_eq!(r["signed_in"], true, "{r}");
+    let fresh = r["token"].as_str().unwrap().to_string();
+
+    // The Fleet's logins mean nothing on alpha any more, and alpha's mean nothing on the main Brum
+    assert!(!works(a_port, &admin).await, "the main Brum's login no longer works on alpha");
+    assert!(works(a_port, &fresh).await, "the admin who left stays signed in on alpha");
+    assert!(!works(main_port, &fresh).await, "alpha's logins do not work on the main Brum");
+    assert!(works(main_port, &admin).await, "the main Brum itself is not affected");
+    assert!(!a_dir.join("fleet-secret.key").exists(), "the Fleet key is deleted");
+    let paired: Value = c.get(format!("{member}/api/fleet/paired")).bearer_auth(&fresh).send().await.unwrap().json().await.unwrap();
+    assert!(!paired.as_array().unwrap().iter().any(|m| m["role"] == "main"), "the main Brum is off alpha's list: {paired}");
+    let st: Value = c.get(format!("{member}/api/fleet/key")).bearer_auth(&fresh).send().await.unwrap().json().await.unwrap();
+    assert_eq!(st["mode"], "main", "alpha is on its own now: {st}");
+
+    // Still its own key after a restart; signing in works and the Fleet's login still does not
+    drop(a_brum);
+    a_brum = start(&a_dir, a_port).await;
+    assert!(!works(a_port, &admin).await, "after a restart the Fleet's login still does not work");
+    let again = login(a_port).await;
+    assert!(works(a_port, &again).await);
+    assert!(!works(main_port, &again).await);
+
+    // It can join again with a new code
+    drop(a_brum);
+    join(&a_dir, &main, &code(&main, &admin).await, "alpha");
+    let _a_brum = start(&a_dir, a_port).await;
+    assert!(works(a_port, &admin).await, "after joining again the Fleet's login works on alpha");
+}

@@ -90,7 +90,7 @@
             <!-- Dynamic Fleet Nodes rendered here -->
           </div>
           <div class="fleet-dropdown-actions">
-            <button type="button" class="fleet-dropdown-action-btn" data-on-click="openFleetAddModal"><i data-lucide="plus" style="width: 12px; height: 12px;"></i> Add Node</button>
+            <button type="button" class="fleet-dropdown-action-btn" data-on-click="openFleetAddModal"><i data-lucide="plus" style="width: 12px; height: 12px;"></i> Add machine</button>
             <button type="button" class="fleet-dropdown-action-btn" data-on-click="openFleetManagerModal"><i data-lucide="settings" style="width: 12px; height: 12px;"></i> Manage Fleet</button>
           </div>
         </div>
@@ -5235,14 +5235,22 @@
         <div style="display: flex; align-items: center; gap: 8px;">
           <i data-lucide="network" style="width: 16px; height: 16px; color: var(--accent);"></i>
           <span style="font-weight: 700; font-size: 13.5px; letter-spacing: 0.2px;">Fleet Control</span>
-          <span class="user-role-badge" id="fleet-node-count-badge" style="background: rgba(245, 158, 11, 0.15); color: var(--accent); font-size: 10.5px;">1 Node</span>
+          <span class="user-role-badge" id="fleet-node-count-badge" style="background: rgba(245, 158, 11, 0.15); color: var(--accent); font-size: 10.5px;">1 machine</span>
         </div>
         <div style="display: flex; align-items: center; gap: 6px;">
-          <button type="button" class="btn btn-icon btn-sm" data-on-click="pingAllFleetNodes" title="Ping All Nodes (Refresh Health)" style="width: 28px; height: 28px; border-radius: var(--radius);"><i data-lucide="rotate-cw" style="width: 14px; height: 14px;"></i></button>
+          <button type="button" class="btn btn-icon btn-sm" data-on-click="pingAllFleetNodes" title="Check which machines are online" style="width: 28px; height: 28px; border-radius: var(--radius);"><i data-lucide="rotate-cw" style="width: 14px; height: 14px;"></i></button>
           <button type="button" class="btn btn-sm fleet-pair-btn" id="fleet-pair-add-btn" data-on-click="openFleetPairing" title="Add a machine with a pairing code" style="height: 28px; display: none;"><i data-lucide="key-round" style="width: 13px; height: 13px;"></i> Add machine</button>
           <button type="button" class="btn btn-sm fleet-pair-btn" id="fleet-key-btn" data-on-click="openFleetKey" title="The key all machines in this Fleet share; change it to lock a machine out" style="height: 28px; display: none;"><i data-lucide="shield" style="width: 13px; height: 13px;"></i> Fleet key</button>
           <button type="button" class="btn btn-sm fleet-pair-btn" id="fleet-pair-join-btn" data-on-click="openFleetJoin" title="Join another Brum's Fleet with the code it shows" style="height: 28px; display: none;"><i data-lucide="log-in" style="width: 13px; height: 13px;"></i> Join a Fleet</button>
-          <button type="button" class="btn btn-icon btn-sm" data-on-click="resetFleetNodeForm" title="New Node Profile" style="width: 28px; height: 28px; border-radius: var(--radius);"><i data-lucide="plus" style="width: 14px; height: 14px;"></i></button>
+          <span class="fleet-more-wrap">
+            <button type="button" class="btn btn-icon btn-sm" id="fleet-more-btn" data-click-stop data-on-click="toggleFleetMoreMenu" title="More" style="width: 28px; height: 28px; border-radius: var(--radius);"><i data-lucide="more-horizontal" style="width: 14px; height: 14px;"></i></button>
+            <div class="fleet-more-menu" id="fleet-more-menu">
+              <button type="button" data-on-click="fleetAddByAddress"><i data-lucide="plus"></i><span>Add by address (advanced)<small>For a Brum that cannot use a pairing code</small></span></button>
+              <button type="button" data-on-click="fleetMoreMakeToken"><i data-lucide="key-round"></i><span>Make an API token<small>On this machine, for scripts or a machine added by address</small></span></button>
+              <button type="button" data-on-click="fleetMoreExport"><i data-lucide="download"></i><span>Save this browser's list<small>A file with the machines this browser knows</small></span></button>
+              <button type="button" data-on-click="fleetMoreImport"><i data-lucide="upload"></i><span>Load a saved list<small>Adds the machines from such a file to this browser</small></span></button>
+            </div>
+          </span>
           <button type="button" class="btn btn-icon btn-sm modal-close-btn" data-on-click="closeModal" data-click-args='["fleet-manager-modal"]' title="Close (Esc)" style="width: 28px; height: 28px; border-radius: var(--radius);"><i data-lucide="x" style="width: 14px; height: 14px;"></i></button>
         </div>
       </div>
@@ -5255,8 +5263,7 @@
           <!-- Left Column: Nodes List -->
           <div class="fleet-nodes-sidebar">
             <div style="display: flex; justify-content: space-between; align-items: center;">
-              <span style="font-size: 11px; font-weight: 700; color: var(--text-dim); text-transform: uppercase;">Registered Nodes</span>
-              <button type="button" class="btn btn-xs btn-outline" data-on-click="pingAllFleetNodes" style="height: 22px; font-size: 10.5px; padding: 0 6px;"><i data-lucide="activity" style="width: 11px; height: 11px;"></i> Ping All</button>
+              <span style="font-size: 11px; font-weight: 700; color: var(--text-dim); text-transform: uppercase;">Machines</span>
             </div>
             
             <div class="fleet-nodes-list" id="fleet-manager-nodes-list">
@@ -5264,77 +5271,42 @@
             </div>
           </div>
 
-          <!-- Right Column: Node Inspector & Editor -->
+          <!-- Right column: what to do, or the Edit form for one machine -->
           <div class="fleet-node-editor" style="display: flex; flex-direction: column; gap: 12px;">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div id="fleet-editor-empty" class="fleet-editor-empty">
+              <i data-lucide="server-cog"></i>
+              <p>Click a machine to see whether it answers, its version and its addresses.</p>
+              <p><b>Edit</b> changes its name, colour, groups or start folder.</p>
+              <p class="fleet-editor-empty-add">To add a machine, use <b>Add machine</b> at the top: it gives you a pairing code.</p>
+            </div>
+            <div id="fleet-editor-form" style="display: none; flex-direction: column; gap: 12px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
               <h4 style="margin: 0; font-size: 13px; font-weight: 700; color: var(--text-main); display: flex; align-items: center; gap: 6px;">
                 <i data-lucide="server-cog" style="width: 15px; height: 15px; color: var(--accent);"></i>
-                <span id="fleet-editor-title">Add New Fleet Node</span>
+                <span id="fleet-editor-title">Add a machine by address</span>
               </h4>
-              <span id="fleet-editor-badge" class="fleet-tag-pill">New Node</span>
+              <span id="fleet-editor-badge" class="fleet-tag-pill">Only in this browser</span>
             </div>
+            <!-- Clicking a card: what Brum knows about the machine -->
+            <div id="fleet-info-lines" class="fleet-info-lines" style="display: none;"></div>
+            <div id="fleet-edit-fields" style="display: flex; flex-direction: column; gap: 12px;">
+            <div class="settings-field-hint" id="fleet-editor-note"></div>
 
             <input type="hidden" id="fleet-input-id" value="">
 
             <div class="settings-grid-2col" style="gap: 10px;">
               <div class="settings-field">
-                <label class="settings-field-label" for="fleet-input-name">Node Friendly Name:</label>
-                <input type="text" id="fleet-input-name" class="settings-input" placeholder="e.g. Proxmox Goshawk (LXC 104)">
+                <label class="settings-field-label" for="fleet-input-name">Name</label>
+                <input type="text" id="fleet-input-name" class="settings-input" placeholder="e.g. NAS">
               </div>
-
               <div class="settings-field">
-                <label class="settings-field-label" for="fleet-input-url">Endpoint URL (HTTP/HTTPS):</label>
-                <input type="text" id="fleet-input-url" class="settings-input" placeholder="e.g. https://goshawk.vpn:3140 or http://100.64.0.5:3140">
-                <div class="settings-field-hint">One machine under several addresses (e.g. dual-boot): separate them with commas. The first that answers is used.</div>
-              </div>
-            </div>
-
-            <div class="settings-grid-2col" style="gap: 10px;">
-              <div class="settings-field">
-                <label class="settings-field-label" for="fleet-input-token">Auth Token / API Secret:</label>
-                <div style="display: flex; gap: 6px; align-items: center;">
-                  <input type="password" id="fleet-input-token" class="settings-input" placeholder="Bearer JWT token or service secret for remote node" style="flex: 1; font-family: var(--font-mono); height: 28px;">
-                  <button type="button" class="btn btn-icon btn-sm btn-outline" id="btn-toggle-fleet-token" data-on-click="toggleFleetTokenVisibility" title="Toggle Token Visibility" style="width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;"><i data-lucide="eye" id="fleet-token-eye-icon" style="width: 14px; height: 14px; margin: 0;"></i></button>
-                </div>
-                <div class="settings-field-hint">Leave blank for unauthenticated or local node profiles.</div>
-              </div>
-
-              <div class="settings-field">
-                <label class="settings-field-label" for="fleet-input-start-path">Start Directory Path (Optional):</label>
-                <input type="text" id="fleet-input-start-path" class="settings-input" placeholder="e.g. C:\Users\bolt, /home/bolt, /data" style="height: 28px; font-family: var(--font-mono); font-size: 11.5px;">
-                <div class="settings-field-hint">Leave blank for automatic home & root discovery.</div>
+                <label class="settings-field-label" for="fleet-input-tags">Groups (separate with commas)</label>
+                <input type="text" id="fleet-input-tags" class="settings-input" placeholder="e.g. servers, laptops" title="Used to pick machines by group in All machines">
               </div>
             </div>
 
             <div class="settings-field">
-              <span class="settings-field-label">Start Directory per System (Optional):</span>
-              <div class="fleet-os-paths">
-                <label class="fleet-os-path"><span>Linux</span><input type="text" id="fleet-input-start-linux" class="settings-input" placeholder="/home/bolt"></label>
-                <label class="fleet-os-path"><span>Windows</span><input type="text" id="fleet-input-start-windows" class="settings-input" placeholder="C:\Users\bolt"></label>
-                <label class="fleet-os-path"><span>macOS</span><input type="text" id="fleet-input-start-macos" class="settings-input" placeholder="/Users/bolt"></label>
-              </div>
-              <div class="settings-field-hint">Used when the machine reports that system; otherwise the start directory above.</div>
-            </div>
-
-            <div class="settings-grid-2col" style="gap: 10px;">
-              <div class="settings-field">
-                <label class="settings-field-label" for="fleet-input-proxy-mode">Gateway Routing Mode:</label>
-                <select id="fleet-input-proxy-mode" class="settings-select" style="height: 28px;">
-                  <option value="auto">Auto (Gateway Hub on Remote/HTTPS)</option>
-                  <option value="proxy">Force Gateway Hub Proxy (/api/fleet/proxy)</option>
-                  <option value="direct">Direct Connection (LAN Only)</option>
-                </select>
-                <div class="settings-field-hint">Routes LAN node traffic via Gateway Hub to bypass Mixed Content and CORS.</div>
-              </div>
-
-              <div class="settings-field">
-                <label class="settings-field-label" for="fleet-input-tags">Groups / tags (comma-separated):</label>
-                <input type="text" id="fleet-input-tags" class="settings-input" placeholder="e.g. servers, laptops, nas" title="Used to pick machines by group in All machines" style="height: 28px;">
-              </div>
-            </div>
-
-            <div class="settings-field">
-              <label class="settings-field-label">Node Accent Color:</label>
+              <label class="settings-field-label">Colour</label>
               <div class="fleet-color-radio-group" id="fleet-color-swatches">
                 <div class="fleet-color-swatch active" data-color="amber" style="background: #f59e0b;" data-on-click="selectFleetColor" data-click-args='["amber"]' title="Amber"></div>
                 <div class="fleet-color-swatch" data-color="emerald" style="background: #10b981;" data-on-click="selectFleetColor" data-click-args='["emerald"]' title="Emerald"></div>
@@ -5347,49 +5319,77 @@
               <input type="hidden" id="fleet-input-color" value="amber">
             </div>
 
-            <!-- Live Test Connection Box -->
+            <div class="settings-field">
+              <label class="settings-field-label" for="fleet-input-start-path">Start folder (optional)</label>
+              <input type="text" id="fleet-input-start-path" class="settings-input" placeholder="Empty: the home folder">
+              <div class="fleet-os-paths">
+                <label class="fleet-os-path"><span>Linux</span><input type="text" id="fleet-input-start-linux" class="settings-input" placeholder="/home/you"></label>
+                <label class="fleet-os-path"><span>Windows</span><input type="text" id="fleet-input-start-windows" class="settings-input" placeholder="C:\Users\you"></label>
+                <label class="fleet-os-path"><span>macOS</span><input type="text" id="fleet-input-start-macos" class="settings-input" placeholder="/Users/you"></label>
+              </div>
+              <div class="settings-field-hint">A folder per system is used when the machine runs that system (for a computer that starts Linux or Windows).</div>
+            </div>
+
+            <details class="fleet-conn-details" id="fleet-conn-details">
+              <summary>Connection (advanced)</summary>
+              <div class="settings-field">
+                <label class="settings-field-label" for="fleet-input-url">Address</label>
+                <input type="text" id="fleet-input-url" class="settings-input" placeholder="e.g. http://nas:3140">
+                <div class="settings-field-hint">Several addresses for one machine: separate them with commas. The first that answers is used.</div>
+              </div>
+              <div class="settings-field">
+                <label class="settings-field-label" for="fleet-input-token">API token</label>
+                <div style="display: flex; gap: 6px; align-items: center;">
+                  <input type="password" id="fleet-input-token" class="settings-input" placeholder="Empty: sign in with this Fleet's key" style="flex: 1; font-family: var(--font-mono); height: 28px;">
+                  <button type="button" class="btn btn-icon btn-sm btn-outline" id="btn-toggle-fleet-token" data-on-click="toggleFleetTokenVisibility" title="Show or hide the token" style="width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;"><i data-lucide="eye" id="fleet-token-eye-icon" style="width: 14px; height: 14px; margin: 0;"></i></button>
+                </div>
+                <div class="settings-field-hint">Only for a Brum that is not in this Fleet: make the token on that machine.</div>
+              </div>
+              <div class="settings-field">
+                <label class="settings-field-label" for="fleet-input-proxy-mode">How to reach it</label>
+                <select id="fleet-input-proxy-mode" class="settings-select">
+                  <option value="auto">Automatic (recommended)</option>
+                  <option value="proxy">Always through this Brum</option>
+                  <option value="direct">Straight from the browser (same network only)</option>
+                </select>
+                <div class="settings-field-hint">Through this Brum works wherever this Brum can reach the machine. Straight is a little faster, but your browser must reach the machine itself.</div>
+              </div>
+            </details>
+            </div>
+
             <div class="fleet-test-box" id="fleet-test-container">
               <div class="fleet-test-header">
-                <span style="font-size: 11.5px; font-weight: 600; color: var(--text-main); display: inline-flex; align-items: center; gap: 5px;">
-                  <i data-lucide="activity" style="width: 13px; height: 13px; color: var(--accent);"></i> Connection Diagnostics
+                <span style="font-size: 11.5px; font-weight: 700; color: var(--text-main); display: inline-flex; align-items: center; gap: 5px;">
+                  <i data-lucide="activity" style="width: 13px; height: 13px; color: var(--accent);"></i> Connection check
                 </span>
                 <span style="display: inline-flex; gap: 4px;">
                 <button type="button" class="btn btn-xs btn-outline" id="btn-fleet-rules" data-on-click="showFleetNodeRules" title="The folder rules on this machine (needs admin there)" style="height: 24px; font-size: 11px; padding: 0 8px;">
                   <i data-lucide="folder-lock" style="width: 11px; height: 11px;"></i> Folder rules
                 </button>
                 <button type="button" class="btn btn-xs btn-outline" id="btn-fleet-test" data-on-click="testFleetNodeConnection" style="height: 24px; font-size: 11px; padding: 0 8px;">
-                  <i data-lucide="zap" style="width: 11px; height: 11px;"></i> Test Connection
+                  <i data-lucide="zap" style="width: 11px; height: 11px;"></i> Check now
                 </button>
                 </span>
               </div>
               <div class="fleet-test-results" id="fleet-test-results">
-                <span>Click "Test Connection" to query node health, version, and latency.</span>
+                <span>Check now shows whether the machine answers, its version and how fast it is.</span>
               </div>
             </div>
 
-            <!-- Editor Action Buttons -->
-            <div style="display: flex; gap: 8px; justify-content: flex-end; margin-top: 4px;">
-              <button type="button" class="btn btn-sm btn-outline" data-on-click="resetFleetNodeForm">Clear Form</button>
+            <div id="fleet-info-buttons" style="display: none; gap: 8px; justify-content: flex-end; margin-top: 4px;">
+              <button type="button" class="btn btn-sm btn-outline" data-on-click="fleetEditShown" style="display: inline-flex; align-items: center; gap: 5px;"><i data-lucide="pencil" style="width: 13px; height: 13px;"></i> Edit</button>
+            </div>
+            <div id="fleet-edit-buttons" style="display: flex; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 4px;">
+              <button type="button" class="btn btn-sm btn-link fleet-undo-link" id="fleet-undo-btn" data-on-click="fleetUndoMyChanges" style="display: none; margin-right: auto;" title="Only this browser's changes; the machine itself is not touched">Undo my changes</button>
+              <button type="button" class="btn btn-sm btn-outline" data-on-click="resetFleetNodeForm">Cancel</button>
               <button type="button" class="btn btn-sm btn-accent" data-on-click="saveFleetNodeProfile" style="display: inline-flex; align-items: center; gap: 5px;">
-                <i data-lucide="check" style="width: 13px; height: 13px;"></i> Save Node Profile
+                <i data-lucide="check" style="width: 13px; height: 13px;"></i> <span id="fleet-save-label">Save</span>
               </button>
+            </div>
             </div>
           </div>
         </div>
-      </div>
-
-      <!-- Modal Footer -->
-      <div class="modal-footer fleet-modal-footer">
-        <span class="fleet-footer-note">
-          <i data-lucide="shield-check" style="width: 13px; height: 13px; color: #10b981; flex-shrink: 0;"></i> Zero-Trust Fleet Control • HTTPS/WSS &amp; Mesh Overlays (Tailscale, NetBird, WireGuard)
-        </span>
-        <div class="fleet-footer-actions">
-          <button class="btn btn-sm btn-outline" data-on-click="openCreateApiTokenModal" title="Generate API / Fleet Token on this local host"><i data-lucide="key-round" style="width: 12px; height: 12px;"></i> Generate Token</button>
-          <button class="btn btn-sm btn-outline" data-on-click="exportFleetNodesJson" title="Export Fleet nodes to JSON">Export JSON</button>
-          <button class="btn btn-sm btn-outline" data-on-click="triggerImportFleetNodes" title="Import Fleet nodes from JSON">Import JSON</button>
-          <input type="file" id="fleet-import-file" accept=".json" style="display: none;" data-on-change="handleFleetNodesImport" data-change-args='[{"$": "event"}]'>
-          <button class="btn btn-accent btn-sm" data-on-click="closeModal" data-click-args='["fleet-manager-modal"]'>Close</button>
-        </div>
+        <input type="file" id="fleet-import-file" accept=".json" style="display: none;" data-on-change="handleFleetNodesImport" data-change-args='[{"$": "event"}]'>
       </div>
     </div>
   </div>

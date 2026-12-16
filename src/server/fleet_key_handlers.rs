@@ -254,7 +254,18 @@ pub async fn handle_key_change(
     );
 
     // The person who changed it stays signed in here: a fresh login with the new key
-    let mut body = json!({ "results": results, "signed_in": false });
+    Ok(with_fresh_login(&state, &headers, connect_info, &claims, json!({ "results": results })))
+}
+
+/// The person who changed the key stays signed in: a fresh login signed with the key now in use
+fn with_fresh_login(
+    state: &AppState,
+    headers: &HeaderMap,
+    connect_info: Option<ConnectInfo<std::net::SocketAddr>>,
+    claims: &crate::auth::Claims,
+    mut body: Value,
+) -> Response {
+    body["signed_in"] = json!(false);
     let fresh = if claims.token_id.is_none() {
         state.auth.get_user_by_username(&claims.sub).ok().flatten().and_then(|u| state.auth.generate_login(&u, claims.mfa).ok())
     } else {
@@ -263,17 +274,54 @@ pub async fn handle_key_change(
     let mut resp_token = None;
     if let Some(token) = fresh {
         body["signed_in"] = json!(true);
-        if !session_cookie::wants_cookie_only(&headers) {
+        if !session_cookie::wants_cookie_only(headers) {
             body["token"] = json!(token.clone());
         }
         resp_token = Some(token);
     }
     let mut resp = Json(body).into_response();
     if let Some(token) = resp_token {
-        let secure = crate::server::auth_handlers::is_request_secure_peer(&headers, connect_info.map(|c| c.0), &state.config.server.trusted_proxies);
-        session_cookie::attach_login_cookie(resp.headers_mut(), &headers, &token, state.auth.login_hours() * 3600, secure);
+        let secure = crate::server::auth_handlers::is_request_secure_peer(headers, connect_info.map(|c| c.0), &state.config.server.trusted_proxies);
+        session_cookie::attach_login_cookie(resp.headers_mut(), headers, &token, state.auth.login_hours() * 3600, secure);
     }
-    Ok(resp)
+    resp
+}
+
+/// A machine that joined leaves the Fleet: the main Brum goes off its list, the Fleet key is
+/// deleted and it signs with a new key of its own, so no login or token from the Fleet works
+/// here any more. Machines added by hand stay.
+pub async fn handle_leave(
+    State(state): State<AppState>,
+    connect_info: Option<ConnectInfo<std::net::SocketAddr>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let claims = extract_claims_or_local(&state, &headers)?;
+    require_admin(&claims)?;
+    match mode(&state) {
+        Mode::Member => {}
+        Mode::Main => return Err(bad("This Brum did not join another Brum's Fleet")),
+        Mode::Configured => return Err(bad("The key is set in config.toml or an environment variable; remove it there")),
+    }
+    let main = main_machine();
+    let main_name = main.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| "the main Brum".into());
+
+    // A new key first: if that fails, nothing has changed
+    let (salt, key) = crate::auth::new_own_signing_key().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    state.auth.use_own_new_key(&salt, &key).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    state.auth.set_pending_secret(None);
+    let db = state.auth.db_path();
+    if let Some(path) = pairing::secret_path(db) {
+        if path.exists() {
+            std::fs::remove_file(&path).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not delete {}: {e}", path.display())))?;
+        }
+    }
+    fleet_key::clear_next(db);
+    for m in pairing::list().into_iter().filter(|m| m.role == "main") {
+        let _ = pairing::remove(&m.id);
+        crate::tools::fleet_tls::forget_machine(&m.id);
+    }
+    crate::tools::activity::record(&claims.sub, "left the Fleet", &main_name, "this machine signs with a key of its own now", true);
+    Ok(with_fresh_login(&state, &headers, connect_info, &claims, json!({ "left": main_name })))
 }
 
 /// On a machine that joined: whether its key is still the Fleet's key, asked of the main Brum

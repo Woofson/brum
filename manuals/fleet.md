@@ -61,9 +61,19 @@ Make a new code on the main Brum and join from the media PC the same way.
 * **In a pane**: the paw button in a pane's toolbar (**Places & Fleet**) lists your machines; pick one to open it in that pane. The pane shows the machine's name next to the path.
 * **Everywhere at once**: **Tools → All machines**.
 
+### The Fleet Control window
+
+**Fleet Control → Manage Fleet** lists this machine and every machine in the Fleet, each on a card with its system, Brum version and whether it is online. Click a card to see the machine's details on the right: its addresses, where it comes from, groups, start folder and the **Connection check** (whether it answers, its version and build; **Check now** asks again). To open a machine, use the paw button in a pane (**Places & Fleet**). Each card has:
+
+* **Edit**: name, colour, groups and start folder. These only change how **your browser** shows and opens the machine; other people and the machine itself are not affected. **Undo my changes**, in the same form, brings back the machine as this Brum lists it. Machines added by address are changed for everyone (admins).
+* **Remove** (admins, on the main Brum): see [Removing a machine and locking it out](#removing-a-machine-and-locking-it-out).
+* **Leave this Fleet** (admins, on a machine that joined): on the main Brum's card instead of Remove. See [Leaving a Fleet](#leaving-a-fleet).
+
+At the top: **Add machine** (a pairing code), **Fleet key**, **Join a Fleet**, and **⋯ More** with **Add by address (advanced)**, **Make an API token**, and saving or loading the list of machines this browser knows. The ⟳ button checks again which machines are online.
+
 ### Adding machines by hand instead
 
-Without a code, a machine can also be added by its address: **Manage Fleet → Add machine → Add a machine by address**, with its name, address(es), an API token made on that machine (or none, when all machines share one secret, set with `BRUM_JWT_SECRET` or `BRUM_JWT_SECRET_FILE`), start folders, colour, groups and read only. The token is kept encrypted. Such machines are changed or removed in the same list, and take effect at once. See [Shared Cluster Secret](configuration.md#1-shared-cluster-secret-brum_jwt_secret--brum_jwt_secret_file).
+Without a code, a machine can also be added by its address: **Manage Fleet → ⋯ More → Add by address (advanced)** (or **Add machine → Add a machine by address**), with its name, address(es), an API token made on that machine (or none, when all machines share one secret, set with `BRUM_JWT_SECRET` or `BRUM_JWT_SECRET_FILE`), start folders, colour, groups and read only. The token is kept encrypted. Such machines are changed or removed in the same list, and take effect at once. See [Shared Cluster Secret](configuration.md#1-shared-cluster-secret-brum_jwt_secret--brum_jwt_secret_file).
 
 Machines can also still be written in `config.toml` under `[[fleet.nodes]]`; they show in the list locked. **Move these into Brum**, under them in Manage Fleet → Add machine (or **Admin Settings → Server Settings → Move them into Brum**), moves them into Brum's list, together with any other settings still in the file, and keeps a copy of the old file. Paired machines, machines added by address and machines from `config.toml` can be mixed.
 
@@ -148,7 +158,7 @@ This is done on the **main Brum**, the one the other machines joined. On a machi
 
 ### Remove and lock out
 
-In **Manage Fleet → Add machine**, **Remove** on a machine that joined with a code offers two choices:
+**Remove** on the machine's card in **Manage Fleet** (also in the list under **Add machine**) offers two choices for a machine that joined with a code:
 
 * **Remove and lock out** (recommended): removes the machine and changes the Fleet key in one step.
 * **Only remove from the list**: for a machine you already wiped or retired. If it still exists, it can still sign in. Brum then shows a red reminder, in Fleet Control, on the Fleet key screen and on Security & Safety, until the key is changed or the machine joins again.
@@ -185,6 +195,16 @@ A machine that missed the new key, or that you locked out and want back, joins a
 2. On the machine: **Fleet Control → Manage Fleet → Fleet key**. It says **This machine's Fleet key is out of date**; **Join again** opens with the main Brum's address filled in, so you only type the code. (**Join a Fleet** and `brum join` work as well.)
 
 A machine that joins again from the same address keeps its place and name in the main Brum's list. A code is always needed: a locked-out machine can only come back when an admin on the main Brum lets it.
+
+### Leaving a Fleet
+
+On a machine that joined, the main Brum's card in **Manage Fleet** has **Leave this Fleet** (admins). Brum asks first, then:
+
+* deletes the Fleet key and makes a key of its own, so nobody from the Fleet can sign in there any more, and API tokens made for the Fleet stop working there;
+* takes the main Brum off its list; machines added by address stay;
+* keeps you signed in; other people sign in again.
+
+The main Brum still lists the machine afterwards: an admin there removes it (**Only remove from the list** is enough, since the machine no longer uses the key). To come back, join again with a new code. Leaving is written to the Activity Log.
 
 ### Keys set by hand
 

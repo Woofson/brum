@@ -98,6 +98,8 @@ const BRUM_ACTIONS = new Set([
   'downloadRecoveryCodes', 'finishRecoveryCodes', 'showTwoFactorConfirm', 'submitTwoFactorConfirm', 'cancelTwoFactorConfirm',
   'forgetRememberedDevice', 'resetUserTwoFactor',
   'fleetManualForm', 'fleetManualCancel', 'fleetManualSave',
+  'fleetShowMachine', 'fleetEditShown', 'fleetEditMachine', 'fleetMachineRemove', 'fleetLeaveFleet', 'fleetAddByAddress', 'toggleFleetMoreMenu',
+  'fleetMoreMakeToken', 'fleetMoreExport', 'fleetMoreImport', 'fleetUndoMyChanges',
   'ssMoveFromFile',
   'fleetMoveFromFile',
   'changeOwnPassword', 'saveRequiredPassword', 'openPasswordReset', 'updatePasswordResetMode', 'submitPasswordReset', 'copyResetPassword',
@@ -47670,8 +47672,8 @@ async function pingAllFleetNodes() {
 function switchToFleetNode(nodeId) {
   if (!nodeId || nodeId === 'local') {
     localStorage.removeItem(FLEET_ACTIVE_KEY);
-    switchPaneNode(App.activePane ?? 0, 'local');
-    showToast('Switched active pane to Local Host', 'success');
+    switchPaneNode(App.activePaneIndex ?? 0, 'local');
+    showToast('This pane shows this machine', 'success');
     closeFleetSwitcherDropdown();
     renderFleetSwitcherDropdown();
     updateHostnameBadge();
@@ -47685,8 +47687,8 @@ function switchToFleetNode(nodeId) {
   }
 
   localStorage.setItem(FLEET_ACTIVE_KEY, nodeId);
-  switchPaneNode(App.activePane ?? 0, nodeId);
-  showToast(`Switched active pane to ${node.name}`, 'success');
+  switchPaneNode(App.activePaneIndex ?? 0, nodeId);
+  showToast(`This pane shows ${node.name}`, 'success');
   closeFleetSwitcherDropdown();
   renderFleetSwitcherDropdown();
   updateHostnameBadge();
@@ -47749,7 +47751,7 @@ function getFleetNodeVersionBadge(nodeVer, localVer = App.version) {
   if (!cleanLocal || cleanNode === cleanLocal) {
     return `<span class="fleet-tag-pill" style="font-family: var(--font-mono); font-size: 8.5px; padding: 0 4px; background: rgba(16, 185, 129, 0.12); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.25);" title="Version match: v${escapeHtml(cleanNode)}">v${escapeHtml(cleanNode)}</span>`;
   } else {
-    return `<span class="fleet-tag-pill" style="font-family: var(--font-mono); font-size: 8.5px; padding: 0 4px; background: rgba(245, 158, 11, 0.15); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.35);" title="Version mismatch: Node runs v${escapeHtml(cleanNode)}, coordinator is v${escapeHtml(cleanLocal)}. Update node for full compatibility.">v${escapeHtml(cleanNode)} ⚠️</span>`;
+    return `<span class="fleet-tag-pill" style="font-family: var(--font-mono); font-size: 8.5px; padding: 0 4px; background: rgba(245, 158, 11, 0.15); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.35);" title="Different version: this machine runs v${escapeHtml(cleanNode)}, this Brum v${escapeHtml(cleanLocal)}. Update both to the same version.">v${escapeHtml(cleanNode)} ⚠️</span>`;
   }
 }
 
@@ -47876,11 +47878,12 @@ function openFleetManagerModal() {
     const b = document.getElementById(id);
     if (b) b.style.display = admin ? '' : 'none';
   });
-  renderFleetManagerList();
+  closeFleetMoreMenu();
   resetFleetNodeForm();
   showModal('fleet-manager-modal');
   pingAllFleetNodes();
   fleetKeyLine();
+  fleetPanelLoad();
 }
 
 /** One line on top of Fleet Control: who shares the key, when it changed, and machines that
@@ -48016,6 +48019,7 @@ async function fleetPairRefreshNodes() {
       if (App.config) App.config.fleet = cfg.fleet;
       syncConfigFleetNodes();
       renderFleetManagerList();
+      fleetPanelLoad();
     }
   } catch (_) { /* the next page load picks them up */ }
 }
@@ -48184,6 +48188,8 @@ function fleetManualForm(id) {
 function fleetManualCancel() {
   const box = document.getElementById('fp-manual');
   if (!box) return;
+  // Opened from Fleet Control on its own: Cancel closes the window
+  if (!document.getElementById('fp-paired')) { closeFleetPairing(); return; }
   box.innerHTML = '<button class="btn btn-xs" data-on-click="fleetManualForm"><i data-lucide="plus"></i> Add a machine by address</button>';
   bindActions(box);
   if (window.lucide) lucide.createIcons({ root: box });
@@ -48519,13 +48525,33 @@ async function fleetJoinRun() {
   }
 }
 
+/** The machine menu's Add machine: a pairing code for admins, else add by address here */
 function openFleetAddModal() {
   openFleetManagerModal();
-  resetFleetNodeForm();
-  setTimeout(() => {
-    const input = document.getElementById('fleet-input-name');
-    if (input) input.focus();
-  }, 100);
+  if (isAdminUser() || App.isStandalone) openFleetPairing();
+  else fleetAddByAddress();
+}
+
+/** What this Brum knows about its Fleet, for the machine cards: the machines kept by the
+ *  server (with their role) and whether this Brum is the main one or joined another */
+const fleetPanel = { mode: null };
+
+async function fleetPanelLoad() {
+  if (!(isAdminUser() || App.isStandalone)) return;
+  try {
+    const resp = await fetch('/api/fleet/paired');
+    if (resp.ok) fleetPair.machines = await resp.json();
+  } catch (_) { /* cards show what the browser knows */ }
+  try { fleetPanel.mode = (await fleetKeyLoad()).mode || null; } catch (_) { fleetPanel.mode = null; }
+  renderFleetManagerList();
+}
+
+/** Where a machine in the list comes from, which decides what Remove does */
+function fleetMachineKind(n) {
+  const kept = (fleetPair.machines || []).find(m => m.id === n.id);
+  if (kept) return kept.role; // 'joined', 'main' or 'manual'
+  if (n.is_static) return 'file'; // listed by the server, written in config.toml
+  return 'browser'; // added in this browser only
 }
 
 function renderFleetManagerList() {
@@ -48534,98 +48560,98 @@ function renderFleetManagerList() {
   if (!container) return;
 
   const nodes = getAllFleetNodes();
-  const activeId = getActiveFleetNodeId();
+  const admin = isAdminUser() || App.isStandalone;
   const currentEditingId = document.getElementById('fleet-input-id')?.value || '';
+  const editorOpen = document.getElementById('fleet-editor-form')?.style.display === 'flex';
 
   if (countBadge) {
-    const totalCount = nodes.length + 1; // +1 for local host
-    countBadge.textContent = `${totalCount} Node${totalCount === 1 ? '' : 's'}`;
+    const totalCount = nodes.length + 1; // +1 for this machine
+    countBadge.textContent = `${totalCount} machine${totalCount === 1 ? '' : 's'}`;
   }
 
-  let html = '';
+  const btn = (action, id, icon, label, title, cls = '') =>
+    `<button type="button" class="btn btn-xs btn-outline fleet-card-btn ${cls}" data-click-stop data-on-click="${action}" data-click-args="${actionArgs(id)}" title="${escapeHtml(title)}"><i data-lucide="${icon}"></i> ${label}</button>`;
 
-  // Local Host Card
-  const isLocalActive = !activeId || activeId === 'local';
-  html += `
-    <div class="fleet-card ${isLocalActive ? 'active' : ''}" style="border-left: 3px solid #f59e0b;" data-on-click="resetFleetNodeForm">
+  let html = `
+    <div class="fleet-card ${fleetPanel.shown === 'local' ? 'fleet-card-shown' : ''}" style="border-left: 3px solid #f59e0b;" data-on-click="fleetShowMachine" data-click-args="${actionArgs('local')}" title="Show details">
       <div class="fleet-card-header">
         <div class="fleet-card-name">
           <i data-lucide="server" style="width: 14px; height: 14px; color: #f59e0b;"></i>
           <span>${escapeHtml(getLocalHostDisplayName())}</span>
-          <span class="fleet-tag-pill" style="font-size: 9px; padding: 1px 4px; background: rgba(245, 158, 11, 0.15); color: var(--accent);">Local</span>
-          <span class="fleet-tag-pill" style="font-family: var(--font-mono); font-size: 8.5px; padding: 0 4px; background: rgba(16, 185, 129, 0.12); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.25);" title="Local coordinator: v${escapeHtml(App.version || '1.1.2')}">v${escapeHtml(App.version || '1.1.2')}</span>
+          <span class="fleet-tag-pill" style="font-size: 9px; padding: 1px 4px; background: rgba(245, 158, 11, 0.15); color: var(--accent);">This machine</span>
+          <span class="fleet-tag-pill" style="font-family: var(--font-mono); font-size: 8.5px; padding: 0 4px; background: rgba(16, 185, 129, 0.12); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.25);" title="Brum version">v${escapeHtml(App.version || '')}</span>
         </div>
         <div style="display: flex; align-items: center; gap: 4px;">
-          <span class="fleet-ping-dot green" title="Local node"></span>
-          <span style="font-size: 10.5px; font-family: var(--font-mono); color: var(--text-dim);">0ms</span>
+          <span class="fleet-ping-dot green" title="This machine"></span>
         </div>
       </div>
-      <div class="fleet-card-url">${escapeHtml(window.location.origin || 'http://localhost:3140')}</div>
-      <div class="fleet-card-footer">
-        <div style="display: flex; gap: 4px; flex-wrap: wrap;">
-          <span class="fleet-tag-pill">builtin</span>
-          <span class="fleet-tag-pill">origin</span>
-        </div>
-        <div style="display: flex; gap: 4px;">
-          ${!isLocalActive ? `<button type="button" class="btn btn-xs btn-outline" data-click-stop data-on-click="switchToFleetNode" data-click-args="${actionArgs('local')}" style="height: 22px; font-size: 10px; padding: 0 6px;">Set Active</button>` : `<span style="font-size: 10px; color: var(--accent); font-weight: 600;">Active</span>`}
-        </div>
-      </div>
-    </div>
-  `;
+      <div class="fleet-card-url">${escapeHtml(window.location.origin || '')}</div>
+    </div>`;
 
-  // Registered Node Cards
   nodes.forEach(n => {
-    const isAct = n.id === activeId;
-    const isEditing = n.id === currentEditingId;
+    const isEditing = (editorOpen && n.id === currentEditingId) || fleetPanel.shown === n.id;
     const colorHex = getFleetColorHex(n.color_accent);
+    const kind = fleetMachineKind(n);
 
     let dotClass = 'gray';
-    let latencyText = '—';
+    let latencyText = '';
     if (n.status === 'online') {
-      dotClass = (n.latency_ms && n.latency_ms < 120) ? 'green' : (n.latency_ms && n.latency_ms < 300 ? 'amber' : 'green');
-      latencyText = n.latency_ms ? `${n.latency_ms}ms` : 'online';
+      dotClass = (n.latency_ms && n.latency_ms >= 300) ? 'amber' : 'green';
+      latencyText = n.latency_ms ? `${n.latency_ms} ms` : 'online';
     } else if (n.status === 'unauthorized') {
       dotClass = 'amber';
-      latencyText = '401/403';
+      latencyText = 'refuses sign-in';
     } else if (n.status === 'offline') {
       dotClass = 'red';
       latencyText = 'offline';
     }
 
     const tagsHtml = (n.tags || []).map(t => `<span class="fleet-tag-pill">${escapeHtml(t)}</span>`).join('');
-    const isProxy = typeof shouldRouteViaGateway === 'function' && shouldRouteViaGateway(n);
+    const where = {
+      joined: '',
+      main: '<span class="fleet-tag-pill fleet-pill-main" title="This Brum joined its Fleet; the Fleet key is managed there">Main Brum</span>',
+      manual: '<span class="fleet-tag-pill" style="opacity: 0.75;" title="Added by address, for everyone on this Brum">By address</span>',
+      file: '<span class="fleet-tag-pill" style="opacity: 0.75;" title="Written in config.toml; change or remove it there">config.toml</span>',
+      browser: '<span class="fleet-tag-pill" style="opacity: 0.75;" title="Added in this browser only">This browser</span>',
+    }[kind] || '';
+    const changed = n.user_override ? '<span class="fleet-tag-pill" style="font-size: 8.5px; background: rgba(245, 158, 11, 0.15); color: #f59e0b;" title="You changed how this browser shows it; Edit → Undo my changes">Changed here</span>' : '';
+
+    // Remove, or Leave on a machine that joined this one's main Brum
+    let last = '';
+    if (kind === 'main') {
+      if (admin && fleetPanel.mode === 'member') last = btn('fleetLeaveFleet', n.id, 'log-out', 'Leave this Fleet', 'Stop being part of this Fleet: this Brum gets a key of its own', 'fleet-card-btn-danger');
+    } else if (kind === 'browser') {
+      last = btn('fleetMachineRemove', n.id, 'trash-2', 'Remove', 'Remove from this browser\'s list', 'fleet-card-btn-danger');
+    } else if ((kind === 'joined' || kind === 'manual') && admin && fleetPanel.mode !== 'member') {
+      last = btn('fleetMachineRemove', n.id, 'trash-2', 'Remove', 'Remove from this Fleet', 'fleet-card-btn-danger');
+    } else if (kind === 'manual' && admin) {
+      last = btn('fleetMachineRemove', n.id, 'trash-2', 'Remove', 'Remove from this Brum\'s list', 'fleet-card-btn-danger');
+    }
 
     html += `
-      <div class="fleet-card ${isAct ? 'active' : ''}" style="border-left: 3px solid ${colorHex}; ${isEditing ? 'outline: 1.5px solid var(--accent);' : ''}" data-on-click="selectFleetNodeInManager" data-click-args="${actionArgs(String((n.id) ?? ''))}">
+      <div class="fleet-card ${isEditing ? 'fleet-card-shown' : ''}" style="border-left: 3px solid ${colorHex};" data-on-click="fleetShowMachine" data-click-args="${actionArgs(n.id)}" title="Show details">
         <div class="fleet-card-header">
           <div class="fleet-card-name">
             <i data-lucide="network" style="width: 14px; height: 14px; color: ${colorHex};"></i>
             <span>${escapeHtml(n.name)}</span>
             ${fleetOsBadge(n)}
             ${getFleetNodeVersionBadge(n.version)}
-            ${isAct ? '<span class="fleet-tag-pill" style="font-size: 9px; padding: 1px 4px; background: rgba(245, 158, 11, 0.15); color: var(--accent);">Active</span>' : ''}
-            ${n.is_static ? (n.user_override ? '<span class="fleet-tag-pill" style="font-size: 8.5px; background: rgba(245, 158, 11, 0.15); color: #f59e0b;" title="Custom overrides active (overrides config.toml)">Override</span>' : '<span class="fleet-tag-pill" style="font-size: 8.5px; opacity: 0.7;" title="Listed by this Brum&#39;s server. Change it in Manage Fleet → Add machine.">Config</span>') : ''}
-            ${isProxy ? '<span class="fleet-tag-pill" style="font-size: 8.5px; padding: 0 4px; background: rgba(56, 189, 248, 0.12); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.25);" title="Routed via Gateway Hub Reverse Proxy">Gateway</span>' : ''}
+            ${where}${changed}
           </div>
           <div style="display: flex; align-items: center; gap: 4px;">
-            <span class="fleet-ping-dot ${dotClass}" title="${n.status || 'unknown'}"></span>
+            <span class="fleet-ping-dot ${dotClass}" title="${escapeHtml(n.status || 'not checked yet')}"></span>
             <span style="font-size: 10.5px; font-family: var(--font-mono); color: var(--text-dim);">${latencyText}</span>
           </div>
         </div>
         <div class="fleet-card-url" title="${escapeHtml(fleetNodeAddresses(n).join('\n'))}">${escapeHtml(fleetAddressText(n))}</div>
         <div class="fleet-card-footer">
-          <div style="display: flex; gap: 4px; flex-wrap: wrap;">
-            ${tagsHtml || '<span class="fleet-tag-pill" style="opacity: 0.6;">no tags</span>'}
-          </div>
-          <div style="display: flex; gap: 4px;">
-            <button type="button" class="btn btn-xs btn-outline" data-click-stop data-on-click="openFleetNodeWebUi" data-click-args="${actionArgs(String((n.id) ?? ''), ACTION_EVENT)}" title="Open Node Web UI in New Tab" style="height: 22px; width: 22px; padding: 0;"><i data-lucide="external-link" style="width: 11px; height: 11px;"></i></button>
-            <button type="button" class="btn btn-xs btn-outline" data-click-stop data-on-click="pingFleetNode" data-click-args="${actionArgs(String((n.id) ?? ''))}" title="Ping Node" style="height: 22px; width: 22px; padding: 0;"><i data-lucide="activity" style="width: 11px; height: 11px;"></i></button>
-            <button type="button" class="btn btn-xs btn-outline" data-click-stop data-on-click="deleteFleetNodeProfile" data-click-args="${actionArgs(String((n.id) ?? ''), ACTION_EVENT)}" title="${n.is_static ? (n.user_override ? 'Reset custom overrides to config.toml defaults' : 'Reset node to config.toml defaults') : 'Delete Node'}" style="height: 22px; width: 22px; padding: 0; color: ${n.is_static ? '#f59e0b' : '#ef4444'};"><i data-lucide="${n.is_static ? 'rotate-ccw' : 'trash-2'}" style="width: 11px; height: 11px;"></i></button>
-            ${!isAct ? `<button type="button" class="btn btn-xs btn-outline" data-click-stop data-on-click="switchToFleetNode" data-click-args="${actionArgs(String((n.id) ?? ''))}" style="height: 22px; font-size: 10px; padding: 0 6px;">Set Active</button>` : `<span style="font-size: 10px; color: var(--accent); font-weight: 600;">Active</span>`}
+          <div style="display: flex; gap: 4px; flex-wrap: wrap;">${tagsHtml}</div>
+          <div class="fleet-card-btns">
+            ${btn('fleetEditMachine', n.id, 'pencil', 'Edit', 'Name, colour, groups and start folder')}
+            ${last}
           </div>
         </div>
-      </div>
-    `;
+      </div>`;
   });
 
   container.innerHTML = html;
@@ -48635,6 +48661,210 @@ function renderFleetManagerList() {
     }
   } catch (_) {}
   bindActions(container);
+}
+
+/** Clicking a card: what Brum knows about the machine, with its connection check */
+function fleetShowMachine(id) {
+  if (id === 'local') {
+    const idInput = document.getElementById('fleet-input-id');
+    if (idInput) idInput.value = '';
+    fleetPanel.shown = 'local';
+    const lines = [
+      ['Address', escapeHtml(window.location.origin || '')],
+      ['Brum version', `v${escapeHtml(App.version || '')}`],
+      ['In the Fleet', fleetPanel.mode === 'member' ? 'Joined another Brum\'s Fleet' : (fleetPanel.mode === 'configured' ? 'Fleet key set by hand' : 'Main Brum: machines join here')],
+    ];
+    fleetFillInfo(getLocalHostDisplayName(), 'This machine', lines, false);
+    renderFleetManagerList();
+    return;
+  }
+  const node = getFleetNodeById(id);
+  if (!node) return;
+  selectFleetNodeInManager(id);
+  fleetPanel.shown = id;
+  const kind = fleetMachineKind(node);
+  const from = {
+    joined: 'Joined this Fleet with a pairing code',
+    main: 'The main Brum: this machine joined its Fleet',
+    manual: 'Added by address, for everyone on this Brum',
+    file: 'Written in config.toml',
+    browser: 'Added in this browser only',
+  }[kind] || '';
+  const addrs = fleetNodeAddresses(node);
+  const used = cleanFleetUrl(node.endpoint_url);
+  const sp = cleanFleetStartPaths(node.start_paths);
+  const starts = [node.start_path, ...Object.entries(sp).map(([os, p]) => `${p} (${os})`)].filter(Boolean);
+  const reach = { auto: 'Automatic', proxy: 'Always through this Brum', direct: 'Straight from the browser' }[node.proxy_mode || 'auto'];
+  const lines = [
+    [addrs.length > 1 ? 'Addresses' : 'Address', addrs.map(a => escapeHtml(a) + (addrs.length > 1 && sameFleetUrl(a, used) ? ' <span class="fleet-info-dim">(in use)</span>' : '')).join('<br>')],
+    ['Where it comes from', escapeHtml(from)],
+    ['How to reach it', escapeHtml(reach)],
+    ['Groups', (node.tags || []).length ? escapeHtml(node.tags.join(', ')) : '<span class="fleet-info-dim">none</span>'],
+    ['Start folder', starts.length ? escapeHtml(starts.join(', ')) : '<span class="fleet-info-dim">the home folder</span>'],
+  ];
+  if (node.user_override) lines.push(['Changed here', 'You changed how this browser shows it (Edit → Undo my changes)']);
+  fleetFillInfo(node.name, '', lines, true);
+  renderFleetManagerList();
+}
+
+/** The right column as an info view: title, lines, connection check, Edit */
+function fleetFillInfo(title, badge, lines, isRemote) {
+  const box = document.getElementById('fleet-info-lines');
+  if (box) {
+    box.innerHTML = lines.map(([k, v]) => `<div class="fleet-info-row"><span>${escapeHtml(k)}</span><span>${v}</span></div>`).join('');
+  }
+  const titleEl = document.getElementById('fleet-editor-title');
+  if (titleEl) titleEl.textContent = title;
+  const badgeEl = document.getElementById('fleet-editor-badge');
+  if (badgeEl) { badgeEl.textContent = badge; badgeEl.style.display = badge ? '' : 'none'; badgeEl.style.background = ''; badgeEl.style.color = ''; }
+  fleetShowEditor('info');
+  const test = document.getElementById('fleet-test-container');
+  if (test) test.style.display = isRemote ? '' : 'none';
+  const infoBtns = document.getElementById('fleet-info-buttons');
+  if (infoBtns) infoBtns.style.display = isRemote ? 'flex' : 'none';
+}
+
+/** Edit, from the info view */
+function fleetEditShown() {
+  if (fleetPanel.shown && fleetPanel.shown !== 'local') fleetEditMachine(fleetPanel.shown);
+}
+
+/** Edit: machines added by address for everyone are changed on the server, the rest here */
+function fleetEditMachine(id) {
+  const node = getFleetNodeById(id);
+  if (!node) return;
+  if (fleetMachineKind(node) === 'manual' && (isAdminUser() || App.isStandalone)) {
+    fleetManualStandalone(id);
+    return;
+  }
+  selectFleetNodeInManager(id);
+}
+
+/** Remove, by where the machine comes from */
+function fleetMachineRemove(id) {
+  const node = getFleetNodeById(id);
+  if (!node) return;
+  if (fleetMachineKind(node) === 'browser') {
+    deleteFleetNodeProfile(id);
+  } else {
+    fleetPairRemove(id, node.name);
+  }
+}
+
+/** Leave this Fleet: on a machine that joined another Brum's Fleet */
+async function fleetLeaveFleet(id) {
+  const node = getFleetNodeById(id);
+  const mainName = node ? node.name : 'the main Brum';
+  const ok = await showConfirmDialog({
+    title: 'Leave this Fleet?',
+    subtitle: `Stop being part of ${mainName}'s Fleet`,
+    message: `This Brum deletes the Fleet key and makes a key of its own. After that:\n\n• Nobody from the Fleet can sign in here any more, and API tokens made for the Fleet stop working here.\n• ${mainName} disappears from this Brum's list. Machines you added by address stay.\n• You stay signed in here; other people sign in again.\n\n${mainName} still lists this machine: ask an admin there to remove it. To come back later, join again with a new pairing code.`,
+    icon: 'log-out',
+    type: 'danger',
+    confirmText: 'Leave this Fleet',
+  });
+  if (!ok) return;
+  let r = {};
+  try {
+    const resp = await fetch('/api/fleet/leave', { method: 'POST' });
+    const text = await resp.text();
+    try { r = JSON.parse(text); } catch (_) { r = {}; }
+    if (!resp.ok) throw new Error(r.error || text);
+  } catch (e) {
+    showToast(`Could not leave the Fleet: ${e.message || e}`, 'error');
+    return;
+  }
+  if (!r.signed_in) {
+    showToast('This Brum left the Fleet. Sign in again to go on.', 'success');
+    setTimeout(() => window.location.reload(), 1500);
+    return;
+  }
+  showToast(`This Brum left ${mainName}'s Fleet and has a key of its own now.`, 'success');
+  if (getActiveFleetNodeId() === id) localStorage.removeItem(FLEET_ACTIVE_KEY);
+  await fleetPairRefreshNodes();
+  await fleetPanelLoad();
+  fleetKeyLine();
+  renderFleetSwitcherDropdown();
+}
+
+/** The server's form for machines added by address, in a window of its own */
+function fleetManualStandalone(id) {
+  showModal('fleet-pair-modal');
+  fleetPairSetBody(id ? 'Change machine' : 'Add a machine by address', '<div id="fp-manual"></div>');
+  fleetManualForm(id || undefined);
+}
+
+/** More → Add by address: for everyone on this Brum (admin), or in this browser only */
+function fleetAddByAddress() {
+  closeFleetMoreMenu();
+  if (isAdminUser() || App.isStandalone) {
+    fleetManualStandalone();
+    return;
+  }
+  resetFleetNodeForm();
+  fleetShowEditor(true);
+  const det = document.getElementById('fleet-conn-details');
+  if (det) det.open = true;
+  document.getElementById('fleet-input-name')?.focus();
+}
+
+function toggleFleetMoreMenu() {
+  const menu = document.getElementById('fleet-more-menu');
+  if (!menu) return;
+  const open = !menu.classList.contains('open');
+  menu.classList.toggle('open', open);
+  if (open) {
+    if (window.lucide) lucide.createIcons({ root: menu });
+    setTimeout(() => document.addEventListener('click', closeFleetMoreMenu, { once: true }), 0);
+  }
+}
+
+function closeFleetMoreMenu() {
+  document.getElementById('fleet-more-menu')?.classList.remove('open');
+}
+
+function fleetMoreMakeToken() { closeFleetMoreMenu(); openCreateApiTokenModal(); }
+function fleetMoreExport() { closeFleetMoreMenu(); exportFleetNodesJson(); }
+function fleetMoreImport() { closeFleetMoreMenu(); triggerImportFleetNodes(); }
+
+/** The right column: the Edit form, or the short help */
+/** mode: 'info' (a machine's details), true or 'edit' (the form), false (the short help) */
+function fleetShowEditor(mode) {
+  const show = !!mode;
+  const info = mode === 'info';
+  if (!info) fleetPanel.shown = null;
+  const form = document.getElementById('fleet-editor-form');
+  const empty = document.getElementById('fleet-editor-empty');
+  if (form) form.style.display = show ? 'flex' : 'none';
+  if (empty) empty.style.display = show ? 'none' : '';
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.style.display = v; };
+  set('fleet-info-lines', info ? 'flex' : 'none');
+  set('fleet-edit-fields', info ? 'none' : 'flex');
+  set('fleet-edit-buttons', info ? 'none' : 'flex');
+  set('fleet-info-buttons', 'none');
+  set('fleet-test-container', '');
+  const badgeEl = document.getElementById('fleet-editor-badge');
+  if (badgeEl && !info) badgeEl.style.display = '';
+}
+
+/** Undo my changes: this browser forgets what it changed about a machine the server lists */
+async function fleetUndoMyChanges() {
+  const id = document.getElementById('fleet-input-id')?.value || '';
+  const node = getFleetNodeById(id);
+  if (!node) return;
+  const ok = await showConfirmDialog({
+    title: `Undo your changes to ${node.name}?`,
+    message: `This browser forgets what you changed about ${node.name} (name, colour, groups, start folder, address) and shows it as this Brum lists it. The machine itself is not touched.`,
+    icon: 'rotate-ccw',
+    type: 'warning',
+    confirmText: 'Undo my changes',
+  });
+  if (!ok) return;
+  saveFleetNodes(loadFleetNodes().filter(n => n.id !== id));
+  syncConfigFleetNodes();
+  resetFleetNodeForm();
+  showToast(`${node.name} is shown as this Brum lists it again`, 'success');
+  renderFleetSwitcherDropdown();
 }
 
 function selectFleetNodeInManager(id) {
@@ -48665,23 +48895,25 @@ function selectFleetNodeInManager(id) {
   if (tagsInput) tagsInput.value = (node.tags || []).join(', ');
 
   const titleEl = document.getElementById('fleet-editor-title');
-  if (titleEl) titleEl.textContent = `Edit: ${node.name}`;
+  if (titleEl) titleEl.textContent = `Edit ${node.name}`;
   const badgeEl = document.getElementById('fleet-editor-badge');
+  const noteEl = document.getElementById('fleet-editor-note');
+  const listed = !!node.is_static;
   if (badgeEl) {
-    if (node.is_static && node.user_override) {
-      badgeEl.textContent = 'Config (Overridden)';
-      badgeEl.style.background = 'rgba(245, 158, 11, 0.18)';
-      badgeEl.style.color = '#f59e0b';
-    } else if (node.is_static) {
-      badgeEl.textContent = 'Config Default';
-      badgeEl.style.background = 'rgba(56, 189, 248, 0.15)';
-      badgeEl.style.color = '#38bdf8';
-    } else {
-      badgeEl.textContent = 'Custom Node';
-      badgeEl.style.background = '';
-      badgeEl.style.color = '';
-    }
+    badgeEl.textContent = listed ? (node.user_override ? 'Changed in this browser' : 'In this Brum\'s Fleet') : 'Only in this browser';
+    badgeEl.style.background = listed && node.user_override ? 'rgba(245, 158, 11, 0.18)' : '';
+    badgeEl.style.color = listed && node.user_override ? '#f59e0b' : '';
   }
+  if (noteEl) noteEl.textContent = listed
+    ? 'What you change here is only how this browser shows and opens the machine; other people and the machine itself are not affected.'
+    : 'This machine is only in this browser\'s list.';
+  const undo = document.getElementById('fleet-undo-btn');
+  if (undo) undo.style.display = listed && node.user_override ? '' : 'none';
+  const saveLabel = document.getElementById('fleet-save-label');
+  if (saveLabel) saveLabel.textContent = 'Save';
+  const det = document.getElementById('fleet-conn-details');
+  if (det) det.open = !listed;
+  fleetShowEditor(true);
 
   selectFleetColor(node.color_accent || 'amber');
 
@@ -48696,14 +48928,14 @@ function selectFleetNodeInManager(id) {
         mismatchBanner = `
           <div style="margin-top: 4px; padding: 4px 8px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 4px; color: #f59e0b; font-size: 10.5px; display: flex; align-items: center; gap: 6px;">
             <i data-lucide="alert-triangle" style="width: 13px; height: 13px; flex-shrink: 0;"></i>
-            <span>Version mismatch: Node runs <strong>v${escapeHtml(cleanNode)}</strong> while coordinator is <strong>v${escapeHtml(cleanLocal)}</strong>. Features (such as archive formats or APIs) may differ.</span>
+            <span>Different version: this machine runs <strong>v${escapeHtml(cleanNode)}</strong>, this Brum <strong>v${escapeHtml(cleanLocal)}</strong>. Some features may differ until both are updated.</span>
           </div>
         `;
       }
       results.innerHTML = `
         <div style="display: flex; flex-direction: column; gap: 2px;">
           <span style="color: #10b981; font-weight: 600; display: flex; align-items: center; gap: 4px;">
-            <i data-lucide="check-circle-2" style="width: 12px; height: 12px;"></i> Last Seen Online: ${node.latency_ms || 0}ms latency
+            <i data-lucide="check-circle-2" style="width: 12px; height: 12px;"></i> Online, answers in ${node.latency_ms || 0} ms
           </span>
           <span style="font-size: 11px; color: var(--text-dim); font-family: var(--font-mono); display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
             <span>Host: <strong style="color: var(--text-main);">${escapeHtml(node.hostname || 'unknown')}</strong></span> • 
@@ -48715,11 +48947,11 @@ function selectFleetNodeInManager(id) {
         </div>
       `;
     } else if (node.status === 'unauthorized') {
-      results.innerHTML = `<span style="color: #f59e0b;"><i data-lucide="alert-triangle" style="width: 12px; height: 12px;"></i> Node reached but returned 401/403 Unauthorized. Check token.</span>`;
+      results.innerHTML = `<span style="color: #f59e0b;"><i data-lucide="alert-triangle" style="width: 12px; height: 12px;"></i> The machine answers but refuses the sign-in: it does not share this Fleet's key, or the token is wrong.</span>`;
     } else if (node.status === 'offline') {
-      results.innerHTML = `<span style="color: #ef4444;"><i data-lucide="x-circle" style="width: 12px; height: 12px;"></i> Node unreachable or offline.</span>`;
+      results.innerHTML = `<span style="color: #ef4444;"><i data-lucide="x-circle" style="width: 12px; height: 12px;"></i> The machine does not answer: it is off, or this address cannot be reached.</span>`;
     } else {
-      results.innerHTML = `<span>Click "Test Connection" to query node health, version, and latency.</span>`;
+      results.innerHTML = `<span>Check now shows whether the machine answers, its version and how fast it is.</span>`;
     }
     try {
       if (window.lucide && typeof lucide.createIcons === 'function') {
@@ -48755,17 +48987,24 @@ function resetFleetNodeForm() {
   if (tagsInput) tagsInput.value = '';
 
   const titleEl = document.getElementById('fleet-editor-title');
-  if (titleEl) titleEl.textContent = 'Add New Fleet Node';
+  if (titleEl) titleEl.textContent = 'Add a machine by address';
   const badgeEl = document.getElementById('fleet-editor-badge');
-  if (badgeEl) badgeEl.textContent = 'New Node';
+  if (badgeEl) { badgeEl.textContent = 'Only in this browser'; badgeEl.style.background = ''; badgeEl.style.color = ''; }
+  const noteEl = document.getElementById('fleet-editor-note');
+  if (noteEl) noteEl.textContent = 'Only this browser lists it. An admin can add machines for everyone, and a pairing code is easier.';
+  const undo = document.getElementById('fleet-undo-btn');
+  if (undo) undo.style.display = 'none';
+  const saveLabel = document.getElementById('fleet-save-label');
+  if (saveLabel) saveLabel.textContent = 'Add machine';
 
   selectFleetColor('amber');
 
   const results = document.getElementById('fleet-test-results');
   if (results) {
-    results.innerHTML = `<span>Click "Test Connection" to query node health, version, and latency.</span>`;
+    results.innerHTML = `<span>Check now shows whether the machine answers, its version and how fast it is.</span>`;
   }
 
+  fleetShowEditor(false);
   renderFleetManagerList();
 }
 
@@ -48826,7 +49065,7 @@ async function testFleetNodeConnection() {
   const healthUrl = isProxy ? `/api/fleet/ping/probe` : `${endpoint}/api/health`;
 
   if (results) {
-    results.innerHTML = `<span style="color: var(--accent);"><i data-lucide="loader-2" class="spin" style="width: 12px; height: 12px;"></i> Probing node endpoint ${escapeHtml(endpoint)}${isProxy ? ' via Gateway Hub' : ''}...</span>`;
+    results.innerHTML = `<span style="color: var(--accent);"><i data-lucide="loader-2" class="spin" style="width: 12px; height: 12px;"></i> Checking ${escapeHtml(endpoint)}${isProxy ? ' through this Brum' : ''}…</span>`;
     try {
       if (window.lucide && typeof lucide.createIcons === 'function') {
         lucide.createIcons({ root: results });
@@ -48890,7 +49129,7 @@ async function testFleetNodeConnection() {
         mismatchBanner = `
           <div style="margin-top: 4px; padding: 4px 8px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 4px; color: #f59e0b; font-size: 10.5px; display: flex; align-items: center; gap: 6px;">
             <i data-lucide="alert-triangle" style="width: 13px; height: 13px; flex-shrink: 0;"></i>
-            <span>Version mismatch: Node runs <strong>v${escapeHtml(cleanNode)}</strong> while coordinator is <strong>v${escapeHtml(cleanLocal)}</strong>. Features (such as archive formats or APIs) may differ.</span>
+            <span>Different version: this machine runs <strong>v${escapeHtml(cleanNode)}</strong>, this Brum <strong>v${escapeHtml(cleanLocal)}</strong>. Some features may differ until both are updated.</span>
           </div>
         `;
       }
@@ -48898,7 +49137,7 @@ async function testFleetNodeConnection() {
         results.innerHTML = `
           <div style="display: flex; flex-direction: column; gap: 3px;">
             <div style="color: #10b981; font-weight: 600; display: flex; align-items: center; gap: 4px;">
-              <i data-lucide="check-circle-2" style="width: 13px; height: 13px;"></i> Connected successfully (${latency}ms round-trip${isProxy ? ' via Gateway' : ''})${addresses.length > 1 ? ` at ${escapeHtml(endpoint)}` : ''}
+              <i data-lucide="check-circle-2" style="width: 13px; height: 13px;"></i> Online, answers in ${latency} ms${isProxy ? ' (through this Brum)' : ''}${addresses.length > 1 ? ` at ${escapeHtml(endpoint)}` : ''}
             </div>
             <div style="font-size: 11px; color: var(--text-dim); font-family: var(--font-mono); display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
               <span>Host: <span style="color: var(--text-main);">${escapeHtml(data.hostname || data.node_name || 'unknown')}</span></span> • 
@@ -48912,22 +49151,22 @@ async function testFleetNodeConnection() {
           </div>
         `;
       }
-      showToast(`Node connection verified (${latency}ms)!`, 'success');
+      showToast(`The machine answers (${latency} ms)`, 'success');
     } else if (resp.status === 401 || resp.status === 403) {
       if (results) {
         results.innerHTML = `
           <div style="color: #f59e0b; font-weight: 600; display: flex; align-items: center; gap: 4px;">
-            <i data-lucide="alert-triangle" style="width: 13px; height: 13px;"></i> HTTP ${resp.status} Unauthorized (${measuredLatency}ms)
+            <i data-lucide="alert-triangle" style="width: 13px; height: 13px;"></i> It answers, but refuses the sign-in (${measuredLatency} ms)
           </div>
-          <div style="font-size: 11px; color: var(--text-dim);">Node reached, but rejected authentication. Please provide a valid Bearer token.</div>
+          <div style="font-size: 11px; color: var(--text-dim);">It does not share this Fleet's key, or the API token is wrong.</div>
         `;
       }
-      showToast(`Node rejected authentication (HTTP ${resp.status})`, 'warning');
+      showToast('The machine refuses the sign-in', 'warning');
     } else {
       if (results) {
         results.innerHTML = `<div style="color: #ef4444;"><i data-lucide="x-circle" style="width: 13px; height: 13px;"></i> HTTP error ${resp.status}: ${escapeHtml(resp.statusText)}</div>`;
       }
-      showToast(`Node returned HTTP ${resp.status}`, 'error');
+      showToast(`The machine answered with an error (${resp.status})`, 'error');
     }
   } catch (err) {
     clearTimeout(timeoutId);
@@ -48974,7 +49213,9 @@ function saveFleetNodeProfile() {
   const addresses = parseFleetAddressInput(url);
   const startPaths = readFleetStartPathsInput();
   if (!addresses.length) {
-    showToast('Endpoint URL is required', 'error');
+    showToast('Type the machine\'s address (Connection)', 'error');
+    const det = document.getElementById('fleet-conn-details');
+    if (det) det.open = true;
     return;
   }
   url = addresses[0];
@@ -49013,7 +49254,7 @@ function saveFleetNodeProfile() {
         updated_at: Date.now()
       };
       saveFleetNodes(nodes);
-      showToast(isStatic ? `Updated node overrides for "${name}"` : `Updated node profile "${name}"`, 'success');
+      showToast(isStatic ? `${name}: your changes are saved in this browser` : `${name} saved`, 'success');
       pingFleetNode(idInput);
     }
   } else {
@@ -49041,7 +49282,7 @@ function saveFleetNodeProfile() {
     };
     nodes.push(newNode);
     saveFleetNodes(nodes);
-    showToast(`Added fleet node "${name}"`, 'success');
+    showToast(`${name} added to this browser's list`, 'success');
     pingFleetNode(newId);
   }
 
@@ -49084,12 +49325,11 @@ async function deleteFleetNodeProfile(id, event) {
   }
 
   const confirmed = await showConfirmDialog({
-    title: 'Delete Fleet Node',
-    subtitle: `Remove "${node.name}" from fleet`,
-    message: `Are you sure you want to remove node "${node.name}" (${node.endpoint_url}) from your Fleet Control registry?`,
+    title: `Remove ${node.name}?`,
+    message: `${node.name} (${node.endpoint_url}) disappears from this browser's list. The machine itself is not touched.`,
     icon: 'trash-2',
-    type: 'danger',
-    confirmText: 'Delete Node'
+    type: 'warning',
+    confirmText: 'Remove'
   });
 
   if (!confirmed) return;
@@ -49101,7 +49341,7 @@ async function deleteFleetNodeProfile(id, event) {
     localStorage.removeItem(FLEET_ACTIVE_KEY);
   }
 
-  showToast(`Node "${node.name}" deleted from fleet`, 'info');
+  showToast(`${node.name} removed from this browser's list`, 'info');
   resetFleetNodeForm();
   renderFleetManagerList();
   renderFleetSwitcherDropdown();
