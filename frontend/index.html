@@ -3066,6 +3066,17 @@
               </div>
             </div>
 
+            <!-- Fleet: who shares the key, and removed machines that still hold it -->
+            <div class="settings-group-card" id="fleet-trust-card" data-nav-title="Fleet" style="display: none;">
+              <div class="settings-card-header">
+                <h4 class="settings-section-title">
+                  <i data-lucide="network"></i> Fleet
+                </h4>
+              </div>
+              <p class="settings-card-desc">Brum can reach every file and, for admins, every setting on each machine in a Fleet. The machines share one key: whoever has it, or an admin login, can act as anyone on all of them. Keep the Fleet to machines you own, and lock out any machine you remove.</p>
+              <div id="fleet-trust-body" style="display: flex; flex-direction: column; gap: 6px;"></div>
+            </div>
+
             <!-- File safety for everyone, drawn from the server settings (#203) -->
             <div id="ss-safety-body"><div class="act-empty">Loading…</div></div>
 
@@ -5229,6 +5240,7 @@
         <div style="display: flex; align-items: center; gap: 6px;">
           <button type="button" class="btn btn-icon btn-sm" data-on-click="pingAllFleetNodes" title="Ping All Nodes (Refresh Health)" style="width: 28px; height: 28px; border-radius: var(--radius);"><i data-lucide="rotate-cw" style="width: 14px; height: 14px;"></i></button>
           <button type="button" class="btn btn-sm fleet-pair-btn" id="fleet-pair-add-btn" data-on-click="openFleetPairing" title="Add a machine with a pairing code" style="height: 28px; display: none;"><i data-lucide="key-round" style="width: 13px; height: 13px;"></i> Add machine</button>
+          <button type="button" class="btn btn-sm fleet-pair-btn" id="fleet-key-btn" data-on-click="openFleetKey" title="The key all machines in this Fleet share; change it to lock a machine out" style="height: 28px; display: none;"><i data-lucide="shield" style="width: 13px; height: 13px;"></i> Fleet key</button>
           <button type="button" class="btn btn-sm fleet-pair-btn" id="fleet-pair-join-btn" data-on-click="openFleetJoin" title="Join another Brum's Fleet with the code it shows" style="height: 28px; display: none;"><i data-lucide="log-in" style="width: 13px; height: 13px;"></i> Join a Fleet</button>
           <button type="button" class="btn btn-icon btn-sm" data-on-click="resetFleetNodeForm" title="New Node Profile" style="width: 28px; height: 28px; border-radius: var(--radius);"><i data-lucide="plus" style="width: 14px; height: 14px;"></i></button>
           <button type="button" class="btn btn-icon btn-sm modal-close-btn" data-on-click="closeModal" data-click-args='["fleet-manager-modal"]' title="Close (Esc)" style="width: 28px; height: 28px; border-radius: var(--radius);"><i data-lucide="x" style="width: 14px; height: 14px;"></i></button>
@@ -5237,6 +5249,8 @@
 
       <!-- Modal Body -->
       <div class="modal-body" style="padding: 14px; overflow-y: auto;">
+        <!-- Who shares the Fleet key, and removed machines that still hold it -->
+        <div id="fleet-key-line" class="fk-line-box" style="display: none;"></div>
         <div class="fleet-manager-grid">
           <!-- Left Column: Nodes List -->
           <div class="fleet-nodes-sidebar">

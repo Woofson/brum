@@ -208,6 +208,7 @@ pub fn is_public_route(path: &str) -> bool {
         || path == "/api/auth/oidc/callback"
         || path == "/api/auth/logout"
         || path == "/api/public/fleet/join"
+        || path == "/api/public/fleet/key"
         || path == "/api/public/https-certificate"
     {
         return true;

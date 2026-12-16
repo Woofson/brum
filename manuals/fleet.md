@@ -2,14 +2,16 @@
 
 Brum calls your machines together a **Fleet**: a desktop, a NAS, a media PC, a server in a cupboard. Each machine runs its own Brum. The one you open in the browser, your **main Brum**, reaches the others for you, so every file on every machine is a pane away.
 
-This page covers setting one up, what you can do with it, and who can do what. All settings are in the [Configuration Guide](configuration.md#fleet-federation-defaults--user-overrides).
+This page covers setting one up, what you can do with it, who can do what, and how to take a machine out again. All settings are in the [Configuration Guide](configuration.md#fleet-federation-defaults--user-overrides).
+
+> **Know this first.** A Fleet makes Brum a remote control for every machine in it: their files, and for admins their settings, terminals and services. The machines share one key that signs logins. Whoever has that key, or an admin login, can act as anyone, admin included, on all of them. Only add machines you own, keep the Fleet on your private network, and lock out any machine you remove: see [Removing a machine and locking it out](#removing-a-machine-and-locking-it-out).
 
 ---
 
 ## How it fits together
 
 * **Each machine keeps its own files and its own rules.** Nothing is copied to a central place. When you open the NAS in a pane, your main Brum asks the NAS's Brum for the list, and the NAS's Brum decides what you may see.
-* **One login for all machines.** The machines share a secret that signs logins, so a login on the main Brum is accepted by the others. Pairing codes hand out that secret for you.
+* **One login for all machines.** The machines share a key that signs logins (the **Fleet key**), so a login on the main Brum is accepted by the others. Pairing codes hand out that key for you. It is also what makes a Fleet powerful: see [Safety](#safety).
 * **Accounts with the same name.** A login is accepted, but the account must exist on the machine too. Admins and people who use several machines need an account with the same name on each one, or a link when the names differ: see [Different account names on different machines](#different-account-names-on-different-machines).
 * **Only your private network.** Brum is made for your home network or an overlay network (Tailscale, NetBird, WireGuard). Never put any machine of the Fleet on the open internet.
 
@@ -34,6 +36,8 @@ Let port `3140` through the machine's firewall from the main Brum.
 
 Sign in as admin, click the machine name at the top left (**Fleet Control**) → **Manage Fleet** → **Add machine**. Brum shows a code such as `9WBN-C4C7`, with the commands to run. The code works **once**, for **10 minutes**.
 
+Above the code Brum reminds you what you are about to do: the machine that joins gets the Fleet key, so it can act as any user, admin included, on every machine in the Fleet.
+
 ### 3. Join from the new machine
 
 Pick one of these on the NAS:
@@ -45,6 +49,8 @@ Pick one of these on the NAS:
 `main-brum` stands for the main Brum's address as the NAS sees it, such as `http://192.168.1.10:3140` or its overlay name. `--name` is the name the NAS is listed under; without it, the machine's own name is used.
 
 The main Brum shows straight away that the NAS joined. Both machines now list each other as Fleet machines, marked `paired`.
+
+From now on, whoever is admin on the main Brum is also admin on the NAS. The joining screen and `brum join` both say so.
 
 ### 4. Repeat for the media PC
 
@@ -130,11 +136,73 @@ Link the names on the machine that is opened (here the Windows PC): **Admin Sett
 
 ---
 
+## Removing a machine and locking it out
+
+Every machine in the Fleet holds the Fleet key. Taking a machine off the list does not take the key back: a machine that still has it can sign in as anyone on all the others. To lock a machine out, Brum changes the Fleet key and gives the new one only to the machines that stay.
+
+This is done on the **main Brum**, the one the other machines joined. On a machine that joined, the Fleet key screen says which machine manages the key.
+
+### The Fleet key screen
+
+**Fleet Control → Manage Fleet → Fleet key** shows how many machines share the key and when it last changed. The same line is at the top of Fleet Control, and in **Admin Settings → Security & Safety → Fleet**.
+
+### Remove and lock out
+
+In **Manage Fleet → Add machine**, **Remove** on a machine that joined with a code offers two choices:
+
+* **Remove and lock out** (recommended): removes the machine and changes the Fleet key in one step.
+* **Only remove from the list**: for a machine you already wiped or retired. If it still exists, it can still sign in. Brum then shows a red reminder, in Fleet Control, on the Fleet key screen and on Security & Safety, until the key is changed or the machine joins again.
+
+**Change Fleet key…** on the Fleet key screen does the same without removing anything, for example after a machine was stolen or wiped, or simply now and then.
+
+### Before anything changes
+
+Brum first asks every machine in the Fleet and shows what will happen:
+
+* which machines get the new key, and which do not (not reachable, or running Brum older than 1.29): those must join again afterwards;
+* **everyone is signed out on every machine** and signs in again once; you stay signed in where you made the change;
+* **API tokens stop working**, on the main Brum and on the machines that get the new key, because they are signed with the key: Brum lists them so you can make new ones (**Admin Settings → API & Fleet Tokens**). A machine added by address with a token made on a machine that gets the new key needs that new token too;
+* jobs still running, such as copies between machines, which may stop; better wait until they finish;
+* visitors of password-protected share links type the password again.
+
+Nothing happens until you confirm.
+
+### Afterwards
+
+A list shows each machine:
+
+* **uses the new key**;
+* **has the new key and switches at its first sign-in**: it got the key but not the final go-ahead (a network hiccup). It switches by itself the first time it sees a login made with the new key;
+* **missed the new key**: it must join again.
+
+Every change is written to the **Activity Log** on the main Brum and on each machine that switched.
+
+### Joining again
+
+A machine that missed the new key, or that you locked out and want back, joins again with a new code, as when it joined the first time:
+
+1. On the main Brum: **Make code to rejoin** on the result list, or **Manage Fleet → Add machine**.
+2. On the machine: **Fleet Control → Manage Fleet → Fleet key**. It says **This machine's Fleet key is out of date**; **Join again** opens with the main Brum's address filled in, so you only type the code. (**Join a Fleet** and `brum join` work as well.)
+
+A machine that joins again from the same address keeps its place and name in the main Brum's list. A code is always needed: a locked-out machine can only come back when an admin on the main Brum lets it.
+
+### Keys set by hand
+
+When the Fleet key is set by hand on the machines (`BRUM_JWT_SECRET`, `BRUM_JWT_SECRET_FILE`, `jwt_secret` or `jwt_secret_file`), Brum cannot change it. The Fleet key screen says so. To lock a machine out: make a new random key (`openssl rand -hex 32`), put it in the same place on every machine that stays, restart Brum on each, and remove the old key from the machine you lock out.
+
+### Wiping a machine
+
+To take Brum off a machine completely, see [Removing Brum and Starting Clean](start-clean.md). Remove it on the main Brum too; once it is wiped, **Only remove from the list** is enough, but **Remove and lock out** does no harm.
+
+---
+
 ## Safety
 
-* **Trust**: a machine that holds the Fleet's secret can sign logins all others accept. Only pair machines you trust.
-* **Unencrypted networks**: over plain `http`, the secret travels unencrypted while pairing, and so does everything else between the machines. Pair over your own network or an overlay network, or turn on HTTPS (**Admin Settings → Server Settings → HTTPS**) on the machines; see [Machines on https](#machines-on-https).
-* **Removing a machine**: **Manage Fleet** → **Add machine** lists the paired machines with **Remove**. That takes it off the list; to shut it out completely, change the Fleet's secret and pair the others again.
+* **The Fleet key is the Fleet.** Any machine that holds it can sign logins every other machine accepts, for any account name, admin included. Someone with administrator rights on one machine can read the key there. A Fleet is only as safe as its least safe machine: only add machines you own and keep up to date.
+* **An admin login reaches everything.** Admins can open every machine's files, settings, terminals and services through the Fleet. Use strong passwords and turn on [two-factor authentication](configuration.md#two-factor-authentication) for admins.
+* **Lock out what you remove.** Use **Remove and lock out**, or change the Fleet key after a machine was lost, stolen, sold or wiped. Brum keeps reminding you while a removed machine still has the key.
+* **Unencrypted networks**: over plain `http` the key travels unencrypted while pairing and while it is changed, and so does everything else between the machines. A locked-out machine that can watch your network at that moment could read the new key. Keep the Fleet on your own network or an overlay network (Tailscale, NetBird, WireGuard), or turn on HTTPS (**Admin Settings → Server Settings → HTTPS**) on the machines; see [Machines on https](#machines-on-https).
+* **Never on the open internet.** No machine of the Fleet should be reachable from the internet without a VPN or a reverse proxy with logins in front of it.
 * **Reports**: see [Security](https://github.com/Woofson/brum/blob/main/SECURITY.md) for how to report a problem and the published advisories.
 
 ### Machines on https
@@ -155,8 +223,11 @@ When machines serve HTTPS ([HTTPS](configuration.md#https)), everything between 
 | What you see | What to check |
 | :--- | :--- |
 | The machine shows as offline | Brum runs there, listens on the network (`host = "0.0.0.0"`, not `127.0.0.1`), and the firewall lets port `3140` through from the main Brum. |
-| The machine says "unauthorized" or "This account does not exist on this machine" | Both machines share the same secret (pair again with a new code), and your account exists on that machine with the same name, or your name there is linked; see [Different account names on different machines](#different-account-names-on-different-machines). |
-| "This machine already uses a shared secret" when joining | The machine has `BRUM_JWT_SECRET`, `jwt_secret` or a secret file set. Remove it to join with a code, or give it the Fleet's secret by hand. |
+| The machine says "unauthorized" or "This account does not exist on this machine" | Both machines share the same Fleet key (on the machine: **Manage Fleet → Fleet key** says whether its key is current; if not, join again with a new code), and your account exists on that machine with the same name, or your name there is linked; see [Different account names on different machines](#different-account-names-on-different-machines). |
+| "This machine's Fleet key is out of date" | The main Brum changed the Fleet key while this machine was offline, or removed and locked it out. **Join again** with a new code from the main Brum; see [Joining again](#joining-again). |
+| A machine "missed the new key" after a key change | It was offline or runs Brum older than 1.29. Update it if needed, then let it join again with a new code. |
+| Scripts or tools stopped working after a key change | Their API tokens were signed with the old key. Make new tokens under **Admin Settings → API & Fleet Tokens**. |
+| "This machine already uses a shared secret" when joining | The machine has `BRUM_JWT_SECRET`, `jwt_secret` or a secret file set. Remove it to join with a code, or give it the Fleet's key by hand. |
 | "The code is wrong or has expired" | Codes work once, for 10 minutes. Make a new one. |
 | "The certificate of … is not trusted yet" or "… changed" | The machine uses Brum's own certificate. In **Manage Fleet** → **Add machine**, compare the fingerprint with the one that machine shows under **Server Settings → HTTPS**, then **Compare and trust**. |
 | Joining over https says the certificate changed during pairing | Something answered with a different certificate halfway. Try again on your own network. |

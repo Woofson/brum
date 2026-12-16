@@ -667,8 +667,8 @@ To federate nodes without managing static per-node API tokens:
   2. `BRUM_JWT_SECRET_FILE`: the path of a file holding the secret. Suits Docker secrets (`/run/secrets/brum_jwt`) and keeps the secret out of process listings and `docker inspect`.
   3. `jwt_secret` in `config.toml`: the secret itself.
   4. `jwt_secret_file` in `config.toml`: the path of a file holding the secret. The config file, and the web config editor, then only show the path.
-  5. `fleet-secret.key` next to the database: written when this machine joined a Fleet with a pairing code (see below).
-  6. None of these: a node-local secret derived from `brum-secrets.key`. Do not copy that key file between machines to share a secret; it also unlocks that machine's saved passwords.
+  5. `fleet-secret.key` next to the database: written when this machine joined a Fleet with a pairing code (see below), and replaced when the main Brum changes the Fleet key (`fleet-secret.next` holds a new key for a moment while it is handed over).
+  6. None of these: a node-local secret derived from `brum-secrets.key` (a main Brum whose Fleet key was changed derives a new one). Do not copy that key file between machines to share a secret; it also unlocks that machine's saved passwords.
 * **Secret files**: spaces and line breaks around the secret are ignored. If a named file is missing, unreadable or empty, Brum refuses to start instead of quietly using a node-local secret, which would split the Fleet's logins.
 * **Checks at start-up**: the log says where the secret came from, never the secret. Brum warns when it is shorter than 32 characters. On Linux and macOS it warns when other users can read the file (use `chmod 600`, or `640` with a group for Brum). On Windows it limits the file to Brum's own account, SYSTEM and Administrators.
 * In `[[fleet.nodes]]`, set `token = ""` (or omit `token`).
@@ -684,13 +684,13 @@ The quickest way to add a machine, without copying secrets by hand:
 3. The new machine receives the secret your main Brum signs logins with and keeps it in `fleet-secret.key` next to its database (readable only by Brum). Both machines list each other as Fleet machines, marked `paired`; nothing is written into `config.toml`.
 
 What to know:
-* **Trust**: a paired machine can sign logins that every machine sharing the secret accepts. Only pair machines you trust, as with a shared secret set by hand.
+* **Trust**: a paired machine can sign logins that every machine sharing the secret accepts, for any account, admin included. Only pair machines you own and trust, as with a shared secret set by hand.
 * **Accounts**: people need an account with the same name on each machine they use; the login is accepted, the account must exist.
 * **Sessions**: nobody signs in again on the main Brum; on the new machine everyone signs in again once.
 * **Codes**: a code is used up when a machine joins with it, and after 10 wrong codes in a short time every open code is cancelled. Making codes and joining are recorded in the activity log.
 * **Unencrypted networks**: over plain `http`, the secret travels unencrypted. Pair over your own network or an overlay network (NetBird, Tailscale, WireGuard), or put Brum behind `https`.
 * **A machine that already has a secret** (`BRUM_JWT_SECRET`, `jwt_secret`, ...) cannot join with a code; remove that setting first, or give it the Fleet's secret by hand.
-* **Removing**: **Fleet → Add machine** lists the paired machines with **Remove**. That removes the machine from the list; it keeps the secret, so to shut a machine out completely, change the Fleet's secret and pair the others again.
+* **Removing and locking out**: **Fleet → Add machine** lists the paired machines with **Remove**. **Remove and lock out** changes the Fleet key and gives the new one only to the machines that stay, so the removed machine cannot sign in anywhere any more; **Only remove from the list** leaves it the key. **Fleet → Fleet key → Change Fleet key…** changes the key without removing anything. See [Removing a machine and locking it out](fleet.md#removing-a-machine-and-locking-it-out).
 * **Addresses**: the new machine tells the main Brum its name and the network address it uses towards it. A Brum that can only be opened from its own computer cannot be reached by others: in Server Settings, set *Can be opened from* to *Every network this machine is on*.
 
 ### 3. Config Defaults vs Fleet Manager Overrides

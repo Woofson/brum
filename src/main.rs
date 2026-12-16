@@ -245,6 +245,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                             println!("Restart Brum on this machine to finish, for example: sudo systemctl restart brum");
                         }
                         println!("People need an account with the same name on this machine to sign in here.");
+                        println!("Keep in mind: whoever is admin on {} is now admin here too, and this machine holds the Fleet key. To leave the Fleet, an admin on {} removes this machine with 'Remove and lock out'.", main, main);
                     }
                     Err(e) => eprintln!("Could not join: {}", e),
                 }

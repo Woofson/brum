@@ -380,6 +380,14 @@ pub fn joined_secret(db_path: &str) -> Option<String> {
 /// Keeps the Fleet secret next to the database, readable only by Brum
 pub fn save_secret(db_path: &str, secret: &str) -> Result<PathBuf, String> {
     let path = secret_path(db_path).ok_or("No database folder")?;
+    write_private(&path, secret)?;
+    // A new Fleet secret replaces any key change that was still waiting
+    crate::tools::fleet_key::clear_next(db_path);
+    Ok(path)
+}
+
+/// Writes a file only Brum can read
+pub fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -387,17 +395,17 @@ pub fn save_secret(db_path: &str, secret: &str) -> Result<PathBuf, String> {
     {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&path).map_err(|e| e.to_string())?;
-        f.write_all(secret.as_bytes()).map_err(|e| e.to_string())?;
+        let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(path).map_err(|e| e.to_string())?;
+        f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
     }
     #[cfg(not(unix))]
     {
         use std::io::Write;
-        let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&path).map_err(|e| e.to_string())?;
-        crate::win_perms::restrict_file_to_owner(&path).map_err(|e| e.to_string())?;
-        f.write_all(secret.as_bytes()).map_err(|e| e.to_string())?;
+        let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(path).map_err(|e| e.to_string())?;
+        crate::win_perms::restrict_file_to_owner(path).map_err(|e| e.to_string())?;
+        f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
     }
-    Ok(path)
+    Ok(())
 }
 
 // ---------- The new machine's side ----------

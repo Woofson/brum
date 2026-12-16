@@ -249,7 +249,7 @@ const BRUM_ACTIONS = new Set([
   'resetHiddenDrives', 'resetImageTransform', 'resetKeybindingsToDefaults',
   'resetLayoutGapsToDefault', 'resetMenuConfigToDefaults', 'resetPaneName', 'resetRenamerRules',
   'resetServerPreferences', 'resetSettingsAvatar', 'resetSingleKeybind', 'resetToolsMenuToDefault',
-  'resetWindowTitleSetting', 'resolveConflictChoice', 'loadAccessRules', 'accWhoKindChanged', 'addAccessRule', 'removeAccessRule', 'showFleetNodeRules', 'openFleetPairing', 'closeFleetPairing', 'fleetPairRemove', 'fleetCertTrust', 'fleetCertsLoad', 'openFleetJoin', 'fleetJoinRun', 'loadAdminActivity', 'loadMoreAdminActivity', 'downloadAdminActivity', 'openSysdash', 'closeSysdashWindow', 'minimizeSysdashWindow', 'restoreSysdashWindow', 'toggleSysdashMaximize', 'dockSysdashToActivePane', 'sdSetRefresh', 'sdRefreshNow', 'sdShowMachine', 'sdSortPrograms', 'sdServicesShow', 'sdServicesShowAll', 'openFleetwide', 'closeFleetwideWindow', 'minimizeFleetwideWindow', 'restoreFleetwideWindow', 'toggleFleetwideMaximize', 'dockFleetwideToActivePane', 'fwSetTab', 'fwPickGroup', 'fwToggleMachine', 'fwRunSearch', 'fwStop', 'fwOpenHit', 'fwRunSameFile', 'fwSameTick', 'fwSameCompare', 'fwRunSpace', 'openSendToMachines', 'fwSendUseSelection', 'fwSendStart', 'compareSyncPreview', 'compareSyncBack', 'compareSyncRun', 'compareSaveAsBackup', 'compareNodeChanged', 'restoreBackupWindow',
+  'resetWindowTitleSetting', 'resolveConflictChoice', 'loadAccessRules', 'accWhoKindChanged', 'addAccessRule', 'removeAccessRule', 'showFleetNodeRules', 'openFleetPairing', 'closeFleetPairing', 'fleetPairRemove', 'fleetRemoveOnly', 'openFleetKey', 'fleetKeyLine', 'loadFleetTrustCard', 'fleetKeyPreview', 'fleetKeyRun', 'fleetKeySignInAgain', 'fleetCertTrust', 'fleetCertsLoad', 'openFleetJoin', 'fleetJoinRun', 'loadAdminActivity', 'loadMoreAdminActivity', 'downloadAdminActivity', 'openSysdash', 'closeSysdashWindow', 'minimizeSysdashWindow', 'restoreSysdashWindow', 'toggleSysdashMaximize', 'dockSysdashToActivePane', 'sdSetRefresh', 'sdRefreshNow', 'sdShowMachine', 'sdSortPrograms', 'sdServicesShow', 'sdServicesShowAll', 'openFleetwide', 'closeFleetwideWindow', 'minimizeFleetwideWindow', 'restoreFleetwideWindow', 'toggleFleetwideMaximize', 'dockFleetwideToActivePane', 'fwSetTab', 'fwPickGroup', 'fwToggleMachine', 'fwRunSearch', 'fwStop', 'fwOpenHit', 'fwRunSameFile', 'fwSameTick', 'fwSameCompare', 'fwRunSpace', 'openSendToMachines', 'fwSendUseSelection', 'fwSendStart', 'compareSyncPreview', 'compareSyncBack', 'compareSyncRun', 'compareSaveAsBackup', 'compareNodeChanged', 'restoreBackupWindow',
   'restoreConverterModal', 'restoreFloatingCadStudio', 'restoreFloatingDiff',
   'restoreFloatingDiskUsage', 'restoreFloatingDuplicateFinder', 'restoreFloatingEditor',
   'restoreFloatingHexEditor', 'restoreFloatingLogViewer', 'restoreFloatingMediaPlayer',
@@ -27355,7 +27355,22 @@ function hoursLabel(h) {
   return h === 1 ? '1 hour' : `${h} hours`;
 }
 
+/** Admin → Security & Safety: the Fleet card, shown when this Brum is in a Fleet */
+async function loadFleetTrustCard() {
+  const card = document.getElementById('fleet-trust-card');
+  const body = document.getElementById('fleet-trust-body');
+  if (!card || !body) return;
+  let st;
+  try { st = await fleetKeyLoad(); } catch (_) { card.style.display = 'none'; return; }
+  const html = fleetKeyStatusHtml(st);
+  card.style.display = html ? '' : 'none';
+  body.innerHTML = html;
+  bindActions(body);
+  if (window.lucide) lucide.createIcons({ root: body });
+}
+
 async function loadAdminSecuritySettings() {
+  loadFleetTrustCard();
   try {
     const resp = await fetch('/api/auth/security-settings');
     if (!resp.ok) return;
@@ -47828,7 +47843,7 @@ function renderFleetSwitcherDropdown() {
 function openFleetManagerModal() {
   closeFleetSwitcherDropdown();
   const admin = isAdminUser() || App.isStandalone;
-  ['fleet-pair-add-btn', 'fleet-pair-join-btn'].forEach(id => {
+  ['fleet-pair-add-btn', 'fleet-pair-join-btn', 'fleet-key-btn'].forEach(id => {
     const b = document.getElementById(id);
     if (b) b.style.display = admin ? '' : 'none';
   });
@@ -47836,6 +47851,40 @@ function openFleetManagerModal() {
   resetFleetNodeForm();
   showModal('fleet-manager-modal');
   pingAllFleetNodes();
+  fleetKeyLine();
+}
+
+/** One line on top of Fleet Control: who shares the key, when it changed, and machines that
+ *  were removed but still hold it */
+async function fleetKeyLine() {
+  const box = document.getElementById('fleet-key-line');
+  if (!box) return;
+  if (!(isAdminUser() || App.isStandalone)) { box.style.display = 'none'; return; }
+  let st;
+  try { st = await fleetKeyLoad(); } catch (_) { box.style.display = 'none'; return; }
+  box.innerHTML = fleetKeyStatusHtml(st);
+  box.style.display = box.innerHTML ? '' : 'none';
+  bindActions(box);
+  if (window.lucide) lucide.createIcons({ root: box });
+}
+
+/** The Fleet key status as short lines; empty when this Brum is not in a Fleet */
+function fleetKeyStatusHtml(st) {
+  const machines = st.machines || [];
+  const removed = st.removed_unlocked || [];
+  const btn = '<button class="btn btn-xs" data-on-click="openFleetKey"><i data-lucide="shield"></i> Fleet key</button>';
+  let line = '';
+  if (st.mode === 'member') {
+    line = `<i data-lucide="key-round"></i><span>This machine holds the Fleet key of <b>${escapeHtml(st.main?.name || 'its main Brum')}</b>. Whoever is admin there is admin here.</span>`;
+  } else if (st.mode === 'configured') {
+    line = `<i data-lucide="key-round"></i><span>The Fleet key is set by hand (${escapeHtml(st.source)}). Every machine with it can sign in as anyone here.</span>`;
+  } else if (machines.length) {
+    line = `<i data-lucide="key-round"></i><span>This Brum and ${machines.length} ${machines.length === 1 ? 'machine share' : 'machines share'} this Fleet's key. Last changed: <b>${escapeHtml(st.changed_at ? formatDateTime(st.changed_at) : 'never')}</b>.</span>`;
+  } else if (!removed.length) {
+    return '';
+  }
+  const warn = removed.map(r => `<div class="fk-warning fk-warning-bad"><i data-lucide="shield-alert"></i><span><b>${escapeHtml(r.name)}</b> was removed ${escapeHtml(formatDateTime(r.at))} but still has the Fleet key. Change the Fleet key to lock it out.</span></div>`).join('');
+  return `${line ? `<div class="fk-line">${line}${btn}</div>` : ''}${warn}${!line && removed.length ? `<div style="display: flex; justify-content: flex-end;">${btn}</div>` : ''}`;
 }
 
 // ---------- Joining the Fleet with a pairing code (#193) ----------
@@ -47879,7 +47928,8 @@ async function openFleetPairing() {
   const win = `& "C:\\Program Files\\Brum\\brum.exe" join ${origin} ${data.code}`;
   const plainHttp = window.location.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
   fleetPairSetBody('Add machine', `
-    <p class="fp-text">On the new machine, install Brum, then use this code. It works once, for 10 minutes. The new machine gets ${escapeHtml(data.name)}'s Fleet secret, so you can sign in across both as yourself; only pair machines you trust.</p>
+    <div class="fk-warning"><i data-lucide="shield-alert"></i><span><b>A machine you add can act as any user, admin included, on every machine in this Fleet.</b> Only add machines you own and trust. To take one out again, use <b>Remove and lock out</b>.</span></div>
+    <p class="fp-text">On the new machine, install Brum, then use this code. It works once, for 10 minutes.</p>
     <div class="fp-code" id="fp-code">${escapeHtml(data.code)}</div>
     <div class="fp-left" id="fp-left"></div>
     <div class="fp-label">Linux or macOS, in a terminal on the new machine</div>
@@ -48150,9 +48200,17 @@ async function fleetManualSave(id) {
 }
 
 async function fleetPairRemove(id, name) {
+  const m = (fleetPair.machines || []).find(x => x.id === id);
+  // A machine that joined with a code holds the Fleet key: offer to lock it out
+  if (m && m.role === 'joined') {
+    fleetRemoveChoice(id, name);
+    return;
+  }
   const ok = await showConfirmDialog({
     title: `Remove ${name}?`,
-    message: `${name} disappears from this Brum's Fleet list. It keeps the Fleet secret, so it can still sign people in here; to shut it out completely, change the Fleet's secret and pair the other machines again.`,
+    message: m && m.role === 'main'
+      ? `${name} disappears from this Brum's Fleet list. This Brum keeps the Fleet key and still accepts logins from the Fleet; to leave the Fleet completely, ask an admin on ${name} to remove this machine and change the Fleet key there.`
+      : `${name} disappears from this Brum's Fleet list.`,
     icon: 'trash-2',
     type: 'warning',
     confirmText: 'Remove',
@@ -48164,10 +48222,221 @@ async function fleetPairRemove(id, name) {
   fleetPairListPaired();
 }
 
+/** Removing a machine that holds the Fleet key: lock it out, or only take it off the list */
+function fleetRemoveChoice(id, name) {
+  clearInterval(fleetPair.timer);
+  showModal('fleet-pair-modal');
+  fleetPairSetBody(`Remove ${name}`, `
+    <p class="fp-text"><b>${escapeHtml(name)}</b> has this Fleet's key. With it, it can sign in as anyone, admin included, on every machine in the Fleet. Taking it off the list does not take the key back.</p>
+    <div class="fk-choice">
+      <button class="fk-choice-btn fk-choice-main" data-on-click="fleetKeyPreview" data-click-args="${actionArgs(id, name)}">
+        <i data-lucide="shield-x"></i>
+        <span><b>Remove and lock out</b><small>Recommended. Brum changes the Fleet key and gives the new one only to the machines that stay. ${escapeHtml(name)} cannot get in any more. You see what changes before anything happens.</small></span>
+      </button>
+      <button class="fk-choice-btn" data-on-click="fleetRemoveOnly" data-click-args="${actionArgs(id, name)}">
+        <i data-lucide="trash-2"></i>
+        <span><b>Only remove from the list</b><small>For a machine you wiped or retired. If it still exists, it can still sign in to the other machines.</small></span>
+      </button>
+    </div>
+    <div style="display: flex; justify-content: flex-end; margin-top: 12px;"><button class="btn btn-sm" data-on-click="closeFleetPairing">Cancel</button></div>`);
+}
+
+async function fleetRemoveOnly(id, name) {
+  const ok = await showConfirmDialog({
+    title: `Only remove ${name} from the list?`,
+    message: `${name} keeps the Fleet key. If it still exists, it can still sign people in on every machine in this Fleet. To lock it out later, change the Fleet key (Fleet Control → Fleet key).`,
+    icon: 'alert-triangle',
+    type: 'danger',
+    confirmText: 'Only remove',
+  });
+  if (!ok) return;
+  const resp = await fetch(`/api/fleet/paired/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!resp.ok) showToast(`Could not remove ${name}: ${await resp.text()}`, 'error');
+  await fleetPairRefreshNodes();
+  fleetKeyLine();
+  closeFleetPairing();
+  openFleetKey();
+}
+
+// ---------- The Fleet key: changing it locks removed machines out ----------
+const fleetKey = { status: null };
+
+async function fleetKeyLoad() {
+  const resp = await fetch('/api/fleet/key');
+  if (!resp.ok) throw new Error(await resp.text());
+  fleetKey.status = await resp.json();
+  return fleetKey.status;
+}
+
+/** Fleet Control → Fleet key: who manages it, which machines share it, the Change button */
+async function openFleetKey() {
+  clearInterval(fleetPair.timer);
+  showModal('fleet-pair-modal');
+  fleetPairSetBody('Fleet key', '<div class="fp-muted"><i data-lucide="loader-2" class="spin"></i> Loading…</div>');
+  let st;
+  try { st = await fleetKeyLoad(); } catch (e) {
+    fleetPairSetBody('Fleet key', `<div class="fp-bad">${escapeHtml(e.message || String(e))}</div>`);
+    return;
+  }
+  const changed = st.changed_at ? formatDateTime(st.changed_at) : 'never';
+  const intro = `<p class="fp-text">Every machine in a Fleet shares one key. Whoever has it can sign in as anyone, admin included, on all of them. Changing the key locks out every machine that does not get the new one.</p>`;
+  if (st.mode === 'configured') {
+    fleetPairSetBody('Fleet key', `${intro}
+      <div class="fp-note">This machine's key is set by hand (${escapeHtml(st.source)}), so Brum cannot change it. To lock a machine out: make a new random key (for example <span class="bk-mono">openssl rand -hex 32</span>), put it in the same place on every machine that stays, restart Brum on each, and remove the old key from the machine you lock out.</div>`);
+    return;
+  }
+  if (st.mode === 'member') {
+    const main = st.main || {};
+    fleetPairSetBody('Fleet key', `${intro}
+      <p class="fp-text">This machine joined the Fleet of <b>${escapeHtml(main.name || 'another Brum')}</b>. The key is changed there; this machine gets the new one by itself.</p>
+      <div class="fp-status" id="fk-main-state"><i data-lucide="loader-2" class="spin"></i> Asking ${escapeHtml(main.name || 'the main Brum')}…</div>`);
+    fleetKeyCheckMain();
+    return;
+  }
+  const machines = st.machines || [];
+  const removedWarn = (st.removed_unlocked || []).map(r => `<div class="fk-warning fk-warning-bad"><i data-lucide="shield-alert"></i><span><b>${escapeHtml(r.name)}</b> was removed ${escapeHtml(formatDateTime(r.at))} but still has the Fleet key. Change the Fleet key to lock it out.</span></div>`).join('');
+  fleetPairSetBody('Fleet key', `${intro}${removedWarn}
+    <div class="fk-summary"><i data-lucide="key-round"></i><span>${machines.length === 0 ? 'No machine has joined this Brum yet.' : `This Brum and ${machines.length} ${machines.length === 1 ? 'machine share' : 'machines share'} this Fleet's key.`} Last changed: <b>${escapeHtml(changed)}</b>.</span></div>
+    ${machines.length ? `<div class="fp-muted" style="margin-top: 6px;">${machines.map(m => escapeHtml(m.name)).join(', ')}</div>` : ''}
+    <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px;">
+      <button class="btn btn-sm" data-on-click="closeFleetPairing">Close</button>
+      <button class="btn btn-sm btn-danger" data-on-click="fleetKeyPreview"><i data-lucide="refresh-cw"></i> Change Fleet key…</button>
+    </div>`);
+}
+
+/** On a machine that joined: is its key still the Fleet's key? */
+async function fleetKeyCheckMain() {
+  const box = document.getElementById('fk-main-state');
+  if (!box) return;
+  let r = {};
+  try {
+    const resp = await fetch('/api/fleet/key/main-status');
+    if (resp.ok) r = await resp.json();
+  } catch (_) { /* shown as unknown */ }
+  const name = escapeHtml(r.main?.name || 'the main Brum');
+  const url = r.main?.url || '';
+  if (r.state === 'current') {
+    box.innerHTML = `<span class="fp-good"><i data-lucide="check-circle-2"></i> This machine has the Fleet's current key.</span>`;
+  } else if (r.state === 'stale') {
+    box.innerHTML = `<div class="fp-bad"><b>This machine's Fleet key is out of date.</b> ${name} changed the key and this machine did not get the new one, or was removed from the Fleet. Logins from the Fleet no longer work here.</div>
+      <div class="fp-text" style="margin-top: 6px;">To come back: on ${name}, open <b>Fleet Control → Add machine</b> for a code, then join again here.</div>
+      <div style="display: flex; justify-content: flex-end; margin-top: 8px;"><button class="btn btn-sm btn-accent" data-on-click="openFleetJoin" data-click-args="${actionArgs(url)}"><i data-lucide="log-in"></i> Join again</button></div>`;
+  } else if (r.state === 'old_version') {
+    box.innerHTML = `<span class="fp-muted">${name} runs an older Brum that cannot tell whether the key changed.</span>`;
+  } else {
+    box.innerHTML = `<span class="fp-muted">${name} cannot be reached right now, so Brum cannot tell whether this machine's key is current.</span>
+      <div style="display: flex; justify-content: flex-end; margin-top: 8px;"><button class="btn btn-sm" data-on-click="openFleetJoin" data-click-args="${actionArgs(url)}"><i data-lucide="log-in"></i> Join again</button></div>`;
+  }
+  bindActions(box);
+  if (window.lucide) lucide.createIcons({ root: box });
+}
+
+/** What changing the key does, before anything happens. With `removeId`: that machine is
+ *  removed and locked out in the same step. */
+async function fleetKeyPreview(removeId, removeName) {
+  clearInterval(fleetPair.timer);
+  showModal('fleet-pair-modal');
+  const title = removeId ? `Remove and lock out ${removeName}` : 'Change Fleet key';
+  fleetPairSetBody(title, '<div class="fp-muted"><i data-lucide="loader-2" class="spin"></i> Asking every machine in the Fleet…</div>');
+  let p;
+  try {
+    const resp = await fetch('/api/fleet/key/preview', { method: 'POST' });
+    const text = await resp.text();
+    let info = {};
+    try { info = JSON.parse(text); } catch (_) { /* text */ }
+    if (!resp.ok) throw new Error(info.error || text);
+    p = info;
+  } catch (e) {
+    fleetPairSetBody(title, `<div class="fp-bad">${escapeHtml(e.message || String(e))}</div>`);
+    return;
+  }
+  const stay = (p.machines || []).filter(m => m.id !== removeId);
+  const ready = stay.filter(m => m.state === 'ready');
+  const notReady = stay.filter(m => m.state !== 'ready');
+  const why = { offline: 'not reachable now', old_version: 'runs Brum older than 1.29', wrong_key: 'does not have this Fleet\'s key', error: 'answered with an error' };
+  const li = (icon, cls, html) => `<li class="${cls}"><i data-lucide="${icon}"></i><span>${html}</span></li>`;
+  const rows = [];
+  if (removeId) rows.push(li('shield-x', 'fk-bad', `<b>${escapeHtml(removeName)}</b> is removed and does not get the new key: it is locked out.`));
+  ready.forEach(m => rows.push(li('check', 'fk-good', `<b>${escapeHtml(m.name)}</b> gets the new key.`)));
+  notReady.forEach(m => rows.push(li('alert-triangle', 'fk-warn', `<b>${escapeHtml(m.name)}</b> ${escapeHtml(why[m.state] || m.state)}: it misses the new key and must join again with a code afterwards.`)));
+  stay.filter(m => (m.joined || []).length).forEach(m => rows.push(li('alert-triangle', 'fk-warn', `Machines that joined through <b>${escapeHtml(m.name)}</b> (${escapeHtml(m.joined.join(', '))}) do not get the new key and must join again.`)));
+  const effects = [];
+  effects.push(li('log-out', '', 'Everyone is signed out on every machine in the Fleet and signs in again once. You stay signed in here.'));
+  const tokens = [...(p.api_tokens || []).map(t => `${t} on this Brum`)];
+  ready.forEach(m => (m.api_tokens || []).forEach(t => tokens.push(`${t} on ${m.name}`)));
+  if (tokens.length) effects.push(li('key', 'fk-warn', `These API tokens stop working and must be made again: ${tokens.map(t => `<span class="bk-mono">${escapeHtml(t)}</span>`).join(', ')}.`));
+  if ((p.manual || []).some(m => m.has_token)) effects.push(li('info', '', `Machines added by address with a token keep working, unless the token was made on a machine that gets the new key: then make a new token there.`));
+  if ((p.running || []).length) effects.push(li('alert-triangle', 'fk-warn', `${p.running.length} ${p.running.length === 1 ? 'job is' : 'jobs are'} running here (${escapeHtml(p.running.slice(0, 3).join(', '))}${p.running.length > 3 ? ', …' : ''}). Copies between machines may stop; better wait until they finish.`));
+  effects.push(li('link', '', 'Visitors of password-protected share links type the password again.'));
+  if ((p.file_machines || []).length) effects.push(li('info', '', `Machines written in config.toml (${escapeHtml(p.file_machines.join(', '))}) are not changed by Brum.`));
+  fleetPairSetBody(title, `
+    <p class="fp-text">Brum makes a new Fleet key and hands it only to the machines that stay. Anything that does not get it can no longer sign in anywhere in the Fleet.</p>
+    <div class="fp-label">Machines</div>
+    <ul class="fk-list">${rows.length ? rows.join('') : li('info', '', 'No machine has joined this Brum. The key changes here only.')}</ul>
+    <div class="fp-label">What else happens</div>
+    <ul class="fk-list">${effects.join('')}</ul>
+    <div class="fp-status" id="fk-run-status"></div>
+    <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;">
+      <button class="btn btn-sm" data-on-click="closeFleetPairing">Cancel</button>
+      <button class="btn btn-sm btn-danger" id="fk-run-btn" data-on-click="fleetKeyRun" data-click-args="${actionArgs(removeId || '', removeName || '')}"><i data-lucide="${removeId ? 'shield-x' : 'refresh-cw'}"></i> ${removeId ? 'Remove and lock out' : 'Change Fleet key'}</button>
+    </div>`);
+}
+
+async function fleetKeyRun(removeId, removeName) {
+  const btn = document.getElementById('fk-run-btn');
+  const status = document.getElementById('fk-run-status');
+  if (btn) btn.disabled = true;
+  if (status) {
+    status.innerHTML = '<i data-lucide="loader-2" class="spin"></i> Changing the Fleet key…';
+    if (window.lucide) lucide.createIcons({ root: status });
+  }
+  let r;
+  try {
+    if (removeId) {
+      const del = await fetch(`/api/fleet/paired/${encodeURIComponent(removeId)}`, { method: 'DELETE' });
+      if (!del.ok) throw new Error(`Could not remove ${removeName}: ${await del.text()}`);
+    }
+    const resp = await fetch('/api/fleet/key/change', { method: 'POST' });
+    const text = await resp.text();
+    try { r = JSON.parse(text); } catch (_) { r = {}; }
+    if (!resp.ok) throw new Error(r.error || text);
+  } catch (e) {
+    if (status) status.innerHTML = `<span class="fp-bad">${escapeHtml(e.message || String(e))}</span>`;
+    if (btn) btn.disabled = false;
+    return;
+  }
+  const results = r.results || [];
+  const missed = results.filter(x => x.state === 'missed');
+  const li = (icon, cls, html) => `<li class="${cls}"><i data-lucide="${icon}"></i><span>${html}</span></li>`;
+  const rows = [];
+  if (removeId) rows.push(li('shield-x', 'fk-good', `<b>${escapeHtml(removeName)}</b> is removed and locked out.`));
+  results.forEach(x => {
+    if (x.state === 'switched') rows.push(li('check-circle-2', 'fk-good', `<b>${escapeHtml(x.name)}</b> uses the new key.`));
+    else if (x.state === 'waiting') rows.push(li('clock', 'fk-good', `<b>${escapeHtml(x.name)}</b> has the new key and switches at its first sign-in.`));
+    else rows.push(li('alert-triangle', 'fk-warn', `<b>${escapeHtml(x.name)}</b> missed the new key (${escapeHtml(x.detail)}). It must join again.`));
+  });
+  fleetPairSetBody('Fleet key changed', `
+    <p class="fp-text"><span class="fp-good"><i data-lucide="check-circle-2"></i> The Fleet key is changed.</span> ${r.signed_in ? 'You stay signed in here; everyone else signs in again.' : 'Sign in again to go on.'}</p>
+    <ul class="fk-list">${rows.length ? rows.join('') : li('info', '', 'No other machine in the Fleet.')}</ul>
+    ${missed.length ? `<div class="fp-note">To bring a machine back: make a code here, then on that machine open <b>Fleet Control → Fleet key → Join again</b> (or <b>Join a Fleet</b>) and type it. Its name and place in the list stay the same.</div>` : ''}
+    <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;">
+      ${missed.length ? '<button class="btn btn-sm btn-accent" data-on-click="openFleetPairing"><i data-lucide="key-round"></i> Make code to rejoin</button>' : ''}
+      <button class="btn btn-sm" data-on-click="${r.signed_in ? 'closeFleetPairing' : 'fleetKeySignInAgain'}">${r.signed_in ? 'Done' : 'Sign in again'}</button>
+    </div>`);
+  await fleetPairRefreshNodes();
+  fleetKeyLine();
+}
+
+function fleetKeySignInAgain() {
+  window.location.reload();
+}
+
 /** The new machine: join another Brum's Fleet with the code it shows */
-function openFleetJoin() {
+function openFleetJoin(mainUrl) {
+  clearInterval(fleetPair.timer);
   showModal('fleet-pair-modal');
   fleetPairSetBody('Join a Fleet', `
+    <div class="fk-warning"><i data-lucide="shield-alert"></i><span><b>After joining, whoever is admin on the main Brum is also admin here.</b> Only join a Fleet whose admins you trust.</span></div>
     <p class="fp-text">On the main Brum, open <b>Fleet → Add machine</b>. Type its address and the code it shows. This Brum then accepts logins from the Fleet and restarts once; everyone signed in here signs in again.</p>
     <label class="fp-label" for="fp-main">Address of the main Brum</label>
     <input type="text" id="fp-main" class="settings-input bk-mono" placeholder="http://nas:3140" style="height: 30px; width: 100%;">
@@ -48178,7 +48447,9 @@ function openFleetJoin() {
       <button class="btn btn-sm" data-on-click="closeFleetPairing">Cancel</button>
       <button class="btn btn-sm btn-accent" id="fp-join-btn" data-on-click="fleetJoinRun"><i data-lucide="log-in"></i> Join</button>
     </div>`);
-  setTimeout(() => document.getElementById('fp-main')?.focus(), 80);
+  const main = document.getElementById('fp-main');
+  if (main && typeof mainUrl === 'string' && mainUrl) main.value = mainUrl;
+  setTimeout(() => document.getElementById(main && main.value ? 'fp-join-code' : 'fp-main')?.focus(), 80);
 }
 
 async function fleetJoinRun() {

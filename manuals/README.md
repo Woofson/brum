@@ -33,6 +33,7 @@ Welcome to the **Brum** manual and documentation index.
 | [**`docker.md`**](docker.md) | Multi-arch Docker & GHCR container deployment with Compose, Portainer, and volume persistence |
 | [**`lxc-proxmox.md`**](lxc-proxmox.md) | 1-click Proxmox VE & Debian LXC container setup, TurnKey Linux, and systemd service management |
 | [**`reverse-proxy.md`**](reverse-proxy.md) | Reverse proxy & tunneling runbooks: Fleet Gateway Hub (Reverse Proxy for LAN nodes), Tailscale, NetBird, Caddy 2, Nginx, Traefik, Cloudflare |
+| [**`start-clean.md`**](start-clean.md) | Removing Brum completely and starting clean: what to delete on Linux (package, Arch, self-run), Windows (installer, winget, Scoop, portable), Docker and in the browser |
 
 ### Design & Quality Assurance
 | Manual | Description |

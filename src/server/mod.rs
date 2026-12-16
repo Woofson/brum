@@ -15,6 +15,7 @@ pub mod rclone_handlers;
 pub mod transfer_handlers;
 pub mod activity_handlers;
 pub mod pairing_handlers;
+pub mod fleet_key_handlers;
 pub mod access_handlers;
 pub mod settings_handlers;
 pub mod two_factor_handlers;
@@ -274,6 +275,11 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/public/fleet/join", post(pairing_handlers::handle_pairing_join))
         .route("/api/fleet/join", post(pairing_handlers::handle_join_fleet))
         .route("/api/fleet/paired", get(pairing_handlers::handle_list_paired))
+        .route("/api/fleet/key", get(fleet_key_handlers::handle_key_status))
+        .route("/api/fleet/key/preview", post(fleet_key_handlers::handle_key_preview))
+        .route("/api/fleet/key/change", post(fleet_key_handlers::handle_key_change))
+        .route("/api/fleet/key/main-status", get(fleet_key_handlers::handle_key_main_status))
+        .route("/api/public/fleet/key", post(fleet_key_handlers::handle_key_message))
         .route("/api/fleet/paired/:id", axum::routing::delete(pairing_handlers::handle_remove_paired))
         .route("/api/fleet/machines", post(pairing_handlers::handle_add_machine))
         .route("/api/fleet/certificates", get(pairing_handlers::handle_fleet_certificates))

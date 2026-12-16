@@ -458,6 +458,15 @@ pub fn get_builtin_manuals_notebook() -> NotesNotebook {
                         modified_sec: 0,
                         size_bytes: 0,
                     },
+                    NotesFile {
+                        name: "08. Removing Brum & Starting Clean".to_string(),
+                        filename: "start-clean.md".to_string(),
+                        path: "manual://start-clean.md".to_string(),
+                        relative_path: "Manuals/Deployment/start-clean.md".to_string(),
+                        is_encrypted: false,
+                        modified_sec: 0,
+                        size_bytes: 0,
+                    },
                 ],
             },
             NotesSection {

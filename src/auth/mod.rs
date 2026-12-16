@@ -288,9 +288,31 @@ fn login_signing_purpose(conn: &Connection) -> Result<String, Box<dyn std::error
     }
     #[cfg(not(windows))]
     {
-        let _ = conn;
-        Ok("login-signing".to_string())
+        // Set once the Fleet key was changed on this machine (it signs with a new key since)
+        let salt: Option<String> = conn
+            .query_row("SELECT value FROM security_settings WHERE key = 'login_signing_salt'", [], |row| row.get(0))
+            .optional()?;
+        Ok(match salt {
+            Some(s) if !s.trim().is_empty() => format!("login-signing:{}", s),
+            _ => "login-signing".to_string(),
+        })
     }
+}
+
+/// A new signing key for this machine, not in use yet: (what to store, the key). See
+/// `AuthManager::use_own_new_key`.
+pub fn new_own_signing_key() -> Result<(String, String), String> {
+    use rand::RngCore;
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let salt = hex::encode(bytes);
+    // Derived from the key file, like the first key, so the database never holds it; without a
+    // key file the random value itself is the key (kept in the database, as before)
+    let key = crate::secrets::derived_secret(&format!("login-signing:{}", salt)).unwrap_or_else(|| salt.clone());
+    if key.len() < 32 {
+        return Err("Brum could not make a new key".into());
+    }
+    Ok((salt, key))
 }
 
 /// The rules every new password of a Brum account must follow (#205): long enough, not the
@@ -342,7 +364,11 @@ pub struct AuthManager {
     /// #198: logins already written to the Activity Log as linked, so each is written once
     fleet_link_logged: Arc<Mutex<std::collections::HashSet<String>>>,
     db_path: String,
-    jwt_secret: String,
+    /// The key logins are signed with. It can change while Brum runs (a Fleet key change).
+    jwt_secret: std::sync::RwLock<String>,
+    /// On a machine that joined a Fleet: the next Fleet key, handed over by the main Brum and
+    /// waiting for its go-ahead (see `crate::tools::fleet_key`)
+    pending_secret: std::sync::RwLock<Option<String>>,
     /// Sign-in and locking rules and the live state of this machine's logins (#206)
     sessions: session::Tracker,
     auth_mode: String,
@@ -811,7 +837,8 @@ impl AuthManager {
             fleet_link_cache: Arc::new(Mutex::new(HashMap::new())),
             fleet_link_logged: Arc::new(Mutex::new(std::collections::HashSet::new())),
             db_path: db_path.to_string(),
-            jwt_secret: effective_jwt_secret,
+            pending_secret: std::sync::RwLock::new(crate::tools::fleet_key::load_next(db_path)),
+            jwt_secret: std::sync::RwLock::new(effective_jwt_secret),
             sessions: session::Tracker::new(rules, locked),
             auth_mode: auth_mode.to_string(),
             pam_service: pam_service.to_string(),
@@ -1067,8 +1094,136 @@ impl AuthManager {
     }
 
     /// The secret logins are signed with; handed to a machine that joins with a pairing code
-    pub fn signing_secret(&self) -> &str {
-        &self.jwt_secret
+    pub fn signing_secret(&self) -> String {
+        self.key()
+    }
+
+    fn key(&self) -> String {
+        self.jwt_secret.read().map(|k| k.clone()).unwrap_or_default()
+    }
+
+    /// Switches to a new signing key at once: every login signed with the old one stops working
+    pub fn set_signing_secret(&self, key: &str) {
+        if let Ok(mut k) = self.jwt_secret.write() {
+            *k = key.to_string();
+        }
+        if let Ok(mut c) = self.user_status_cache.lock() {
+            c.clear();
+        }
+    }
+
+    /// The main Brum (or a machine on its own) starts signing with the new key from
+    /// `new_own_signing_key`, now and after restarts
+    pub fn use_own_new_key(&self, salt: &str, key: &str) -> Result<(), String> {
+        {
+            let conn = self.db.lock().map_err(|_| "DB lock poisoned".to_string())?;
+            let derived = crate::secrets::derived_secret(&format!("login-signing:{}", salt)).is_some();
+            let row = if derived { "login_signing_salt" } else { "jwt_secret" };
+            conn.execute(
+                "INSERT INTO security_settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
+                params![row, salt],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO security_settings (key, value) VALUES ('fleet_key_changed_at', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1",
+                params![Utc::now().timestamp().to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+            // Every machine removed before is locked out now
+            conn.execute("DELETE FROM security_settings WHERE key = 'fleet_removed_unlocked'", []).map_err(|e| e.to_string())?;
+        }
+        self.set_signing_secret(key);
+        Ok(())
+    }
+
+    /// Machines taken off the Fleet list that still hold the Fleet key: (name, when), until
+    /// the key is changed
+    pub fn removed_unlocked(&self) -> Vec<(String, i64)> {
+        let Ok(conn) = self.get_read_conn() else { return Vec::new() };
+        conn.query_row("SELECT value FROM security_settings WHERE key = 'fleet_removed_unlocked'", [], |r| r.get::<_, String>(0))
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_removed_unlocked(&self, list: &[(String, i64)]) {
+        if let Ok(conn) = self.db.lock() {
+            let _ = conn.execute(
+                "INSERT INTO security_settings (key, value) VALUES ('fleet_removed_unlocked', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1",
+                params![serde_json::to_string(list).unwrap_or_else(|_| "[]".into())],
+            );
+        }
+    }
+
+    /// A machine that holds the Fleet key was taken off the list without a key change
+    pub fn note_removed_unlocked(&self, name: &str) {
+        let mut list = self.removed_unlocked();
+        list.retain(|(n, _)| n != name);
+        list.push((name.to_string(), Utc::now().timestamp()));
+        self.save_removed_unlocked(&list);
+    }
+
+    /// The machine joined again with a code, so it belongs to the Fleet once more
+    pub fn forget_removed_unlocked(&self, name: &str) {
+        let mut list = self.removed_unlocked();
+        let before = list.len();
+        list.retain(|(n, _)| n != name);
+        if list.len() != before {
+            self.save_removed_unlocked(&list);
+        }
+    }
+
+    /// When this machine's Fleet key was last changed (seconds), if ever
+    pub fn fleet_key_changed_at(&self) -> Option<i64> {
+        let conn = self.get_read_conn().ok()?;
+        conn.query_row("SELECT value FROM security_settings WHERE key = 'fleet_key_changed_at'", [], |r| r.get::<_, String>(0))
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse().ok())
+    }
+
+    pub fn note_fleet_key_changed(&self) {
+        if let Ok(conn) = self.db.lock() {
+            let _ = conn.execute(
+                "INSERT INTO security_settings (key, value) VALUES ('fleet_key_changed_at', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1",
+                params![Utc::now().timestamp().to_string()],
+            );
+        }
+    }
+
+    /// The next Fleet key handed over by the main Brum, not in use yet
+    pub fn pending_secret(&self) -> Option<String> {
+        self.pending_secret.read().ok().and_then(|p| p.clone())
+    }
+
+    pub fn set_pending_secret(&self, key: Option<String>) {
+        if let Ok(mut p) = self.pending_secret.write() {
+            *p = key;
+        }
+    }
+
+    /// The main Brum signs with the next key: the change went through, so this machine uses it
+    /// too. Returns whether it switched. Covers a go-ahead that never arrived (a network hiccup).
+    fn adopt_pending_if_signed(&self, token: &str, validation: &Validation) -> bool {
+        let Some(next) = self.pending_secret() else { return false };
+        if decode::<Claims>(token, &DecodingKey::from_secret(next.as_bytes()), validation).is_err() {
+            return false;
+        }
+        match crate::tools::fleet_key::adopt_next(&self.db_path) {
+            Ok(()) => {
+                self.set_signing_secret(&next);
+                self.set_pending_secret(None);
+                tracing::warn!("Fleet: the main Brum uses the new Fleet key; this machine switched to it too.");
+                true
+            }
+            Err(e) => {
+                tracing::warn!("Fleet: cannot switch to the new Fleet key: {}", e);
+                false
+            }
+        }
     }
 
     pub fn db_path(&self) -> &str {
@@ -1845,7 +2000,7 @@ impl AuthManager {
         let token = encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(self.jwt_secret.as_bytes()),
+            &EncodingKey::from_secret(self.key().as_bytes()),
         )?;
 
         Ok(token)
@@ -1862,7 +2017,7 @@ impl AuthManager {
         let token = encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(self.jwt_secret.as_bytes()),
+            &EncodingKey::from_secret(self.key().as_bytes()),
         )?;
         Ok(token)
     }
@@ -1911,7 +2066,7 @@ impl AuthManager {
         let raw_token = encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(self.jwt_secret.as_bytes()),
+            &EncodingKey::from_secret(self.key().as_bytes()),
         )?;
 
         let prefix = if raw_token.len() > 16 {
@@ -2025,11 +2180,16 @@ impl AuthManager {
     }
 
     pub fn verify_token(&self, token: &str) -> Result<Claims, Box<dyn std::error::Error + Send + Sync>> {
-        let token_data = decode::<Claims>(
-            token,
-            &DecodingKey::from_secret(self.jwt_secret.as_bytes()),
-            &Validation::default(),
-        )?;
+        let validation = Validation::default();
+        let token_data = match decode::<Claims>(token, &DecodingKey::from_secret(self.key().as_bytes()), &validation) {
+            Ok(t) => t,
+            Err(e) => {
+                if !self.adopt_pending_if_signed(token, &validation) {
+                    return Err(e.into());
+                }
+                decode::<Claims>(token, &DecodingKey::from_secret(self.key().as_bytes()), &validation)?
+            }
+        };
 
         let mut claims = token_data.claims;
 
@@ -2408,7 +2568,7 @@ impl AuthManager {
         validation.validate_exp = false;
         let token_data = decode::<Claims>(
             token,
-            &DecodingKey::from_secret(self.jwt_secret.as_bytes()),
+            &DecodingKey::from_secret(self.key().as_bytes()),
             &validation,
         )?;
 
@@ -2980,7 +3140,7 @@ impl AuthManager {
 
     fn challenge_key(&self) -> Vec<u8> {
         use sha2::{Digest, Sha256};
-        Sha256::digest(format!("brum-2fa-challenge:{}", self.jwt_secret).as_bytes()).to_vec()
+        Sha256::digest(format!("brum-2fa-challenge:{}", self.key()).as_bytes()).to_vec()
     }
 
     /// After the right password, for an account with 2FA on: the step that waits for the code
@@ -3688,7 +3848,7 @@ impl AuthManager {
 
     fn share_mac(&self, parts: &[&str]) -> String {
         use hmac::{Hmac, Mac};
-        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(self.jwt_secret.as_bytes()).expect("HMAC can take key of any size");
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(self.key().as_bytes()).expect("HMAC can take key of any size");
         mac.update(b"brum-share-pass");
         for part in parts {
             mac.update(&[0]);
@@ -3738,7 +3898,7 @@ impl AuthManager {
 
     fn chewtoy_files_mac(&self, plugin_id: &str, exp: &str, user_hex: &str) -> String {
         use hmac::{Hmac, Mac};
-        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(self.jwt_secret.as_bytes()).expect("HMAC can take key of any size");
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(self.key().as_bytes()).expect("HMAC can take key of any size");
         mac.update(b"brum-chewtoy-files");
         for part in [plugin_id, exp, user_hex] {
             mac.update(&[0]);

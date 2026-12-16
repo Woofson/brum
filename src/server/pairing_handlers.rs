@@ -74,6 +74,7 @@ pub async fn handle_pairing_join(State(state): State<AppState>, serving: Option<
     }
     pairing::add(PairedMachine { id, name: name.clone(), urls: urls.clone(), os: req.os.clone(), role: "joined".into(), paired_at: chrono::Utc::now().timestamp(), paired_by: by.clone(), ..Default::default() })
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": e }).to_string()))?;
+    state.auth.forget_removed_unlocked(&name);
     crate::tools::activity::record(&by, "machine joined the Fleet", &name, &urls.join(", "), true);
     tracing::info!("Fleet: {} joined with a pairing code made by {} ({})", name, by, urls.join(", "));
     Ok(Json(JoinAnswer { secret: state.auth.signing_secret().to_string(), name: own_name(&state), os: std::env::consts::OS.to_string(), version: env!("CARGO_PKG_VERSION").to_string() }))
@@ -141,8 +142,13 @@ pub async fn handle_list_paired(State(state): State<AppState>, headers: HeaderMa
 pub async fn handle_remove_paired(State(state): State<AppState>, headers: HeaderMap, AxumPath(id): AxumPath<String>) -> Result<Json<Value>, ApiError> {
     let claims = extract_claims_or_local(&state, &headers)?;
     require_admin(&claims)?;
-    let name = pairing::list().into_iter().find(|m| m.id == id).map(|m| m.name).unwrap_or_else(|| id.clone());
+    let machine = pairing::list().into_iter().find(|m| m.id == id);
+    let name = machine.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| id.clone());
     let removed = pairing::remove(&id).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    // It joined with a code, so it holds the Fleet key: remembered until the key is changed
+    if removed && machine.is_some_and(|m| m.role == "joined") && crate::server::fleet_key_handlers::is_main(&state) {
+        state.auth.note_removed_unlocked(&name);
+    }
     crate::tools::fleet_tls::forget_machine(&id);
     crate::tools::activity::record(&claims.sub, "paired machine removed", &name, "", removed);
     Ok(Json(json!({ "success": removed })))
