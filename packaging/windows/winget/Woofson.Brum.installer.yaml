@@ -16,14 +16,14 @@ Dependencies:
 Installers:
   - Architecture: x64
     Scope: user
-    InstallerUrl: https://github.com/Woofson/brum/releases/download/v1.28.0/Brum-Setup-v1.28.0.exe
-    InstallerSha256: B166991211013811F4C03F7EBAEEFD7FFEF5C8E8B25A6AC8BB2F6C2907E2137B
+    InstallerUrl: https://github.com/Woofson/brum/releases/download/v1.29.0/Brum-Setup-v1.29.0.exe
+    InstallerSha256: 886CD96E46C5DE50FA3DE3937BAD1F892831A38F69F19A647F84590D1C8FEAF9
     InstallerSwitches:
       Custom: /CURRENTUSER
   - Architecture: x64
     Scope: machine
-    InstallerUrl: https://github.com/Woofson/brum/releases/download/v1.28.0/Brum-Setup-v1.28.0.exe
-    InstallerSha256: B166991211013811F4C03F7EBAEEFD7FFEF5C8E8B25A6AC8BB2F6C2907E2137B
+    InstallerUrl: https://github.com/Woofson/brum/releases/download/v1.29.0/Brum-Setup-v1.29.0.exe
+    InstallerSha256: 886CD96E46C5DE50FA3DE3937BAD1F892831A38F69F19A647F84590D1C8FEAF9
     InstallerSwitches:
       Custom: /ALLUSERS
 ManifestType: installer
